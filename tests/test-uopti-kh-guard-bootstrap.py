@@ -26,7 +26,7 @@ class BootstrapTests(unittest.TestCase):
         script = r"""
 set -e
 MODULES_PATH="$MODULES_DIR"
-BRANCH="ff75584ba5c968df6f936e978c1e654150aa02c7"
+BRANCH="6cbdf6d8a5f9af7dffbd1ff18d133a8a48b81de9"
 BASE_URL="https://raw.githubusercontent.com/aghajani82/u-opti/$BRANCH"
 stat() {
     if [ "$1" = "-c" ] && [ "$2" = "%u" ]; then printf "0\n"; return 0; fi
