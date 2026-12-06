@@ -3612,22 +3612,22 @@ docker_3xui_xhttp_guard_menu() {
     local answer
 
     echo
-    echo "Guarded XHTTP Route Sync"
+    echo "Guarded XHTTP / WebSocket Route Sync"
     if [ ! -f "$guard" ]; then
-        echo "HOLD: XHTTP guard missing."
+        echo "HOLD: inbound route guard missing."
     else
-        echo "Reviewing the selected instance's active loopback XHTTP inbounds..."
+        echo "Reviewing active loopback XHTTP and WebSocket inbounds..."
         if python3 -B "$guard" --instance "$DOCKER_3XUI_SELECTED_INSTANCE_ID" --check; then
-            echo "Sync publishes the reviewed routes in Nginx and denies unknown numeric ports."
-            printf '%s\n' "Apply these XHTTP routes now? [y/N] (Enter cancels):"
+            echo "Sync publishes verified XHTTP/WS routes and denies unknown numeric ports."
+            printf '%s\n' "Apply these XHTTP / WebSocket routes now? [y/N] (Enter cancels):"
             read -r answer || return 0
 
             case "$answer" in
                 y|Y)
                     if python3 -B "$guard" --instance "$DOCKER_3XUI_SELECTED_INSTANCE_ID" --apply; then
-                        echo "XHTTP route sync complete. You can test the published routes now."
+                        echo "Inbound route sync complete. You can test the published routes now."
                     else
-                        echo "XHTTP route sync failed. See the diagnostic above."
+                        echo "Inbound route sync failed. See the diagnostic above."
                     fi
                     ;;
                 *)
@@ -4245,7 +4245,7 @@ docker_3xui_route_sync_menu() {
     local choice
     while true; do
         printf '\n%s\n' "Nginx Route Sync" \
-            "1) Sync guarded dynamic XHTTP routes" "2) Sync Clash / Mihomo and JSON subscription URLs" \
+            "1) Sync guarded dynamic XHTTP / WS routes" "2) Sync Clash / Mihomo and JSON subscription URLs" \
             "0) Back" "Please enter your selection [0-2]:"
         read -r choice || return 0
         case "$choice" in
@@ -4290,7 +4290,7 @@ show_docker_3xui_menu() {
         echo "14) Sanaei 3x-UI Management"
         echo "15) Nginx / SSL Configuration"
         echo "16) Default Website / FakeSite"
-        echo "17) Sync XHTTP and subscription routes"
+        echo "17) Sync XHTTP / WS and subscription routes"
         echo "18) Change 3x-UI Version"
         echo
         echo "0) Back"
