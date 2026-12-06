@@ -74,12 +74,12 @@ case "${1:-}" in
 esac
 
 # BEGIN: KH dynamic XHTTP guard legacy-updater compatibility
-# The previous fixed-file updater cannot download this newly introduced file.
-# Recover only this inert guard from the immutable installed source revision.
+# The previous fixed-file updater cannot download this guarded inbound helper.
+# Recover only this inert module from the immutable installed source revision.
 # No Nginx config, tunnel or container is changed by this compatibility step.
 u_opti_ensure_kh_xhttp_guard_bundle() {
     local name="docker-3xui-xhttp-guard.py"
-    local expected_blob="470ac5f9f9795a1d79f7f78c04895c71d4c632b5"
+    local expected_blob="b4764834da123ad8977b3d303cf47ecb10fa8439"
     local target="$MODULES_PATH/$name"
     local temp_dir=""
     if [ -L "$target" ]; then return 1; fi
@@ -118,11 +118,11 @@ PY_KH_GUARD_VERIFY
         return 1
     fi
     rm -rf -- "$temp_dir"
-    echo "KH dynamic XHTTP guard module verified and installed (no live changes)."
+    echo "KH guarded XHTTP / WebSocket inbound module verified and installed (no live changes)."
     return 0
 }
 if ! u_opti_ensure_kh_xhttp_guard_bundle; then
-    echo "WARNING: KH XHTTP guard bundle unavailable; secured route sync remains HOLD." >&2
+    echo "WARNING: KH inbound route guard unavailable; secured route sync remains HOLD." >&2
 fi
 # END: KH dynamic XHTTP guard legacy-updater compatibility
 
