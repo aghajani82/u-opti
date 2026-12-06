@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Guard KH HTTPS XHTTP forwarding: accept only active loopback Sanaei VLESS inbounds.
+"""Guard KH HTTPS XHTTP and WebSocket forwarding to verified loopback Sanaei inbounds.
 
-Ports are discovered from the local 3x-ui database, never hardcoded.
-No tunnel engine or IR service is modified. Use --check before --apply.
+Ports and paths are discovered from the local 3x-ui database, never hardcoded.
+Unknown numeric paths remain denied. No tunnel engine or IR service is modified.
+Use --check before --apply.
 """
 import argparse
 import json
@@ -64,7 +65,7 @@ def validate_inbounds(db, reserved, ss_output):
             for row in listens
         ):
             raise Hold("XHTTP port is not an exclusive loopback Xray listener")
-        if path in routes or any(
+        if port in routes.values() or path in routes or any(
             path.startswith(other + "/") or other.startswith(path + "/")
             for other in routes
         ):
@@ -73,7 +74,67 @@ def validate_inbounds(db, reserved, ss_output):
     return routes
 
 
-def render(routes):
+
+def validate_ws_inbounds(db, reserved, ss_output):
+    """Return only active WS routes bound to an exclusive loopback Xray listener."""
+    with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=10) as cx:
+        rows = cx.execute(
+            "SELECT enable, port, listen, protocol, stream_settings FROM inbounds"
+        ).fetchall()
+    if len(rows) > 128:
+        raise Hold("Too many inbounds")
+    routes = {}
+    supported_protocols = {"vless", "vmess", "trojan"}
+    for active, port, listen, protocol, raw in rows:
+        if not active or protocol not in supported_protocols:
+            continue
+        stream = json.loads(raw)
+        if not isinstance(stream, dict) or stream.get("network") not in {"ws", "websocket"}:
+            continue
+        if type(port) is not int or port < 1024 or port > 65535 or port in reserved:
+            raise Hold("Unsafe WebSocket port")
+        if listen != "127.0.0.1" or stream.get("security", "none") != "none":
+            raise Hold("WebSocket must be plain HTTP on 127.0.0.1")
+        settings = stream.get("wsSettings")
+        if not isinstance(settings, dict):
+            raise Hold("Invalid WebSocket settings")
+        raw_path = settings.get("path")
+        if not isinstance(raw_path, str):
+            raise Hold("Invalid WebSocket path")
+        path = raw_path.rstrip("/")
+        match = SAFE.fullmatch(path)
+        if not match or int(match.group(1)) != port or len(path) > 128:
+            raise Hold("WebSocket path must be /CHOSEN_PORT/path")
+        listeners = [
+            line for line in ss_output.splitlines()
+            if len(line.split()) > 3 and line.split()[3].rsplit(":", 1)[-1] == str(port)
+        ]
+        if not listeners or any(
+            not line.split()[3].startswith("127.0.0.1:") or "xray" not in line.lower()
+            for line in listeners
+        ):
+            raise Hold("WebSocket port is not an exclusive loopback Xray listener")
+        if port in routes.values() or path in routes or any(
+            path.startswith(other + "/") or other.startswith(path + "/")
+            for other in routes
+        ):
+            raise Hold("Duplicate or overlapping WebSocket route")
+        routes[path] = port
+    return routes
+
+
+def validate_route_collisions(xhttp_routes, ws_routes):
+    """Reject path-prefix or port collisions between the two transports."""
+    for path, port in ws_routes.items():
+        for other_path, other_port in xhttp_routes.items():
+            if (port == other_port or path == other_path
+                    or path.startswith(other_path + "/")
+                    or other_path.startswith(path + "/")):
+                raise Hold("XHTTP and WebSocket routes overlap")
+
+
+def render(routes, ws_routes=None):
+    ws_routes = ws_routes or {}
     common = (
         "        client_max_body_size 0;\n"
         "        proxy_http_version 1.1;\n"
@@ -84,14 +145,26 @@ def render(routes):
         "        proxy_read_timeout 1d;\n"
         "        proxy_send_timeout 1d;\n"
     )
-    output = "# U-OPTI KH dynamic allowlisted XHTTP routes\n"
+    websocket = (
+        "        proxy_set_header Upgrade $http_upgrade;\n"
+        '        proxy_set_header Connection "upgrade";\n'
+    )
+    output = "# U-OPTI KH dynamic allowlisted XHTTP and WebSocket routes\n"
     for path, port in sorted(routes.items()):
-        for suffix, match in (("", "="), ("/", "^~")):
-            output += (f"    location {match} {path}{suffix} {{\n"
-                       f"        proxy_pass http://127.0.0.1:{port};\n"
-                       + common + "    }\n")
+        for suffix, modifier in (("", "="), ("/", "^~")):
+            output += (
+                f"    location {modifier} {path}{suffix} {{\n"
+                f"        proxy_pass http://127.0.0.1:{port};\n"
+                + common + "    }\n"
+            )
+    for path, port in sorted(ws_routes.items()):
+        for suffix, modifier in (("", "="), ("/", "^~")):
+            output += (
+                f"    location {modifier} {path}{suffix} {{\n"
+                f"        proxy_pass http://127.0.0.1:{port};\n"
+                + common + websocket + "    }\n"
+            )
     return output
-
 
 def harden(source, domain):
     include = f"    include /etc/nginx/u-opti-3xui-xhttp-{domain}/*.conf;\n"
@@ -152,10 +225,12 @@ def apply(instance, check):
     sockets = subprocess.run(["ss", "-H", "-lntp"], check=True,
                              text=True, capture_output=True, timeout=10).stdout
     routes = validate_inbounds(db, reserved, sockets)
+    ws_routes = validate_ws_inbounds(db, reserved, sockets)
+    validate_route_collisions(routes, ws_routes)
     original = site.read_text()
     hardened = harden(original, domain)
-    content = render(routes)
-    print(f"XHTTP_REVIEW=PASS ROUTES={len(routes)} LEGACY_ROUTE={'YES' if hardened != original else 'NO'}")
+    content = render(routes, ws_routes)
+    print(f"INBOUND_ROUTE_REVIEW=PASS XHTTP_ROUTES={len(routes)} WS_ROUTES={len(ws_routes)} LEGACY_ROUTE={'YES' if hardened != original else 'NO'}")
     if check:
         return
     if os.geteuid() != 0:
@@ -181,7 +256,7 @@ def apply(instance, check):
     bs = backup_dir.lstat()
     if backup_dir.is_symlink() or not stat.S_ISDIR(bs.st_mode) or bs.st_mode & 0o077:
         raise Hold("Unsafe recovery snapshot directory")
-    fd, snapshot = tempfile.mkstemp(dir=backup_dir, prefix="pre-xhttp-", suffix=".conf")
+    fd, snapshot = tempfile.mkstemp(dir=backup_dir, prefix="pre-inbound-", suffix=".conf")
     with os.fdopen(fd, "w") as out:
         os.fchmod(out.fileno(), 0o600)
         out.write(original)
@@ -203,7 +278,7 @@ def apply(instance, check):
         except (OSError, subprocess.SubprocessError):
             raise Hold("CRITICAL: manual Nginx recovery required") from None
         raise Hold("Nginx rejected change; previous configuration restored") from None
-    print(f"XHTTP_SYNC=PASS ROUTES={len(routes)} UNKNOWN_NUMERIC_PORTS=DENIED")
+    print(f"INBOUND_ROUTE_SYNC=PASS XHTTP_ROUTES={len(routes)} WS_ROUTES={len(ws_routes)} UNKNOWN_NUMERIC_PORTS=DENIED")
 
 
 def main():
