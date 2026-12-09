@@ -370,14 +370,22 @@ def write_format_settings(database, kind, values):
                 db.execute("INSERT INTO settings (key, value) VALUES (?, ?)", (key, values[key]))
 
 
-def managed_manual_json_route(path, public, backend, port):
-    """Recognize only the exact temporary route created by the earlier manual JSON fix."""
+def managed_manual_json_route(path, port):
+    """Recognize only the exact U-OPTI temporary JSON route template.
+
+    Its old public/backend path values may be stale after a user changes
+    Sanaei's settings directly. Validate the complete known template, its
+    loopback-only upstream, its expected port, and safe paths; the caller
+    then replaces it with routes rendered from the current database.
+    """
     saved = config_snapshot(path)
     if saved is None:
         return None
-    expected = f"""# Custom JSON Subscription Route
-location ^~ {public} {{
-    proxy_pass http://127.0.0.1:{port}{backend};
+
+    path_pattern = SAFE_PATH.pattern
+    template = f"""# Custom JSON Subscription Route
+location ^~ __PUBLIC__ {{
+    proxy_pass http://127.0.0.1:{port}__BACKEND__;
 
     proxy_http_version 1.1;
 
@@ -393,16 +401,26 @@ location ^~ {public} {{
     proxy_request_buffering off;
 
     proxy_redirect off;
-}}
-"""
-    actual = saved[0].decode("utf-8").replace("\r\n", "\n")
-    if actual.strip() != expected.strip():
-        raise RestoreError(
-            "The existing json-custom-path.conf differs from the temporary JSON route; "
-            "inspect it before changing subscription paths."
-        )
-    return saved
+}}"""
+    pattern = re.escape(template)
+    pattern = pattern.replace(
+        re.escape("__PUBLIC__"), f"(?P<public>{path_pattern})"
+    ).replace(
+        re.escape("__BACKEND__"), f"(?P<backend>{path_pattern})"
+    )
 
+    actual = saved[0].decode("utf-8").replace("\r\n", "\n").strip()
+    match = re.fullmatch(pattern, actual)
+    if match is None:
+        raise RestoreError(
+            "The existing json-custom-path.conf is not a recognized "
+            "U-OPTI temporary JSON route; inspect it before syncing subscription paths."
+        )
+
+    # Do not adopt a route that overlaps the protected Smite control namespace.
+    route_path(match.group("public"))
+    route_path(match.group("backend"))
+    return saved
 
 def sync_subscription_formats(base, nginx=Path("/etc/nginx"), *, clash_path=None, json_path=None):
     if clash_path is not None and json_path is not None:
@@ -452,19 +470,16 @@ def sync_subscription_formats(base, nginx=Path("/etc/nginx"), *, clash_path=None
     snippet = subdir / "restored-formats.conf"
     saved_snippet = config_snapshot(snippet)
 
-    # The earlier manual fix created this one-off file. When it matches the
-    # active JSON settings exactly, migrate it into the canonical managed
-    # restored-formats.conf to avoid duplicate Nginx locations.
+    # The earlier manual fix created this one-off file. Accept only its exact
+    # U-OPTI template (loopback upstream + managed port + safe paths), even
+    # when its old route values are stale. The active database remains the
+    # source of truth for the canonical replacement below.
     legacy_json_file = subdir / "json-custom-path.conf"
     legacy_json_saved = None
     if legacy_json_file.exists() or legacy_json_file.is_symlink():
         if original.get("subJsonEnable") != "true":
             raise RestoreError("A temporary JSON route exists, but JSON subscription is disabled.")
-        old_backend = route_path(original.get("subJsonPath") or "/json/")
-        old_public = public_path(original, "subJsonURI", old_backend, domain)
-        legacy_json_saved = managed_manual_json_route(
-            legacy_json_file, old_public, old_backend, port
-        )
+        legacy_json_saved = managed_manual_json_route(legacy_json_file, port)
 
     if not saved_snippet and not (
         config.get("subEnable") != "false"

@@ -25,6 +25,30 @@ def create_database(path, values, sub_id):
         db.execute("INSERT INTO clients VALUES (1, ?)", (sub_id,))
 
 
+def manual_json_route(public, backend, port=2095):
+    return (
+        "# Custom JSON Subscription Route\n"
+        f"location ^~ {public} {{\n"
+        f"    proxy_pass http://127.0.0.1:{port}{backend};\n"
+        "\n"
+        "    proxy_http_version 1.1;\n"
+        "\n"
+        "    proxy_set_header Host $host;\n"
+        "    proxy_set_header X-Real-IP $remote_addr;\n"
+        "    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n"
+        "    proxy_set_header X-Forwarded-Proto $scheme;\n"
+        "\n"
+        "    proxy_read_timeout 1d;\n"
+        "    proxy_send_timeout 1d;\n"
+        "\n"
+        "    proxy_buffering off;\n"
+        "    proxy_request_buffering off;\n"
+        "\n"
+        "    proxy_redirect off;\n"
+        "}\n"
+    )
+
+
 class RestoreTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -232,6 +256,34 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(verify.call_args.args[2], [("subJsonURI", "/new-json/", "/new-json/")])
         self.assertEqual(len(list(self.base.glob("pre-json-path-*/x-ui.db"))), 1)
 
+    def test_change_json_path_normalizes_supported_user_inputs(self):
+        self.set_json_paths("/json/", "/json/")
+        variants = (
+            ("my-json", "/my-json/"),
+            ("/my-json/", "/my-json/"),
+            ("Json_2026", "/Json_2026/"),
+            ("/nested/v2-json/", "/nested/v2-json/"),
+            ("  /json-v2/  ", "/json-v2/"),
+        )
+        with mock.patch.object(restore, "run", return_value="true"), \
+             mock.patch.object(restore, "verify_routes"):
+            for supplied, expected in variants:
+                with self.subTest(supplied=supplied):
+                    restore.sync_subscription_formats(
+                        self.base, self.nginx, json_path=supplied
+                    )
+                    with contextlib.closing(restore.read_db(self.live)) as db:
+                        config = restore.settings(db)
+                    self.assertEqual(config["subJsonPath"], expected)
+                    self.assertEqual(
+                        config["subJsonURI"], f"https://example.org{expected}"
+                    )
+                    managed = self.snippet.with_name("restored-formats.conf").read_text()
+                    self.assertIn(f"location ^~ {expected} {{", managed)
+                    self.assertIn(
+                        f"proxy_pass http://127.0.0.1:2095{expected};", managed
+                    )
+
     def test_change_json_path_rolls_back_failed_https_probe(self):
         self.set_json_paths("/json/", "/json-backend/")
         before = self.site.read_bytes()
@@ -249,12 +301,66 @@ class RestoreTests(unittest.TestCase):
 
     def test_change_json_path_rejects_unsafe_and_conflicting_paths(self):
         self.set_json_paths("/json/", "/json-backend/")
-        for candidate in ("https://example.org/json/", "/sub/", "/12345/xhttp/", "/mihomo/"):
+        for candidate in (
+            "https://example.org/json/", "/sub/", "/12345/xhttp/", "/mihomo/",
+            "bad path", "../json", "nested//json", "json?format=1", "/smite-node/private/",
+        ):
             if candidate == "/mihomo/":
                 self.set_clash_paths("/mihomo/", "/clash-backend/")
             with mock.patch.object(restore, "run") as run, self.assertRaises(restore.RestoreError):
                 restore.sync_subscription_formats(self.base, self.nginx, json_path=candidate)
             run.assert_not_called()
+
+    def test_sync_migrates_stale_manual_json_route_to_database_authority(self):
+        self.set_json_paths("/current-public/", "/current-backend/")
+        legacy = self.snippet.with_name("json-custom-path.conf")
+        legacy.parent.mkdir(parents=True)
+        old_content = manual_json_route("/previous-public/", "/previous-backend/")
+        legacy.write_text(old_content)
+        database_before = self.live.read_bytes()
+
+        with mock.patch.object(restore, "run") as run:
+            restore.sync_subscription_formats(self.base, self.nginx)
+            restore.sync_subscription_formats(self.base, self.nginx)
+
+        self.assertFalse(legacy.exists())
+        managed = self.snippet.with_name("restored-formats.conf").read_text()
+        self.assertIn("location ^~ /current-public/ {", managed)
+        self.assertIn(
+            "proxy_pass http://127.0.0.1:2095/current-backend/;", managed
+        )
+        self.assertNotIn("/previous-public/", managed)
+        self.assertNotIn("/previous-backend/", managed)
+        self.assertEqual(self.live.read_bytes(), database_before)
+
+        backups = list(self.base.glob("pre-json-route-migration-*/json-custom-path.conf"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_text(), old_content)
+        self.assertEqual(
+            run.call_args_list.count(mock.call("systemctl", "reload", "nginx")), 1
+        )
+        run.assert_any_call("nginx", "-t")
+
+    def test_sync_refuses_unrecognized_legacy_json_route_without_changes(self):
+        self.set_json_paths("/current-public/", "/current-backend/")
+        legacy = self.snippet.with_name("json-custom-path.conf")
+        legacy.parent.mkdir(parents=True)
+        unsafe = manual_json_route(
+            "/previous-public/", "/previous-backend/"
+        ).replace("127.0.0.1", "198.51.100.10")
+        legacy.write_text(unsafe)
+        original_site = self.site.read_bytes()
+        original_database = self.live.read_bytes()
+
+        with mock.patch.object(restore, "run") as run, \
+             self.assertRaisesRegex(restore.RestoreError, "not a recognized"):
+            restore.sync_subscription_formats(self.base, self.nginx)
+
+        self.assertEqual(self.site.read_bytes(), original_site)
+        self.assertEqual(self.live.read_bytes(), original_database)
+        self.assertEqual(legacy.read_text(), unsafe)
+        self.assertFalse(self.snippet.with_name("restored-formats.conf").exists())
+        run.assert_not_called()
 
     def test_sync_migrates_the_previous_manual_json_route(self):
         self.set_json_paths("/json/", "/json/")
