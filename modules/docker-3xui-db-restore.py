@@ -361,15 +361,52 @@ def restore_locked(instance, base, source, nginx=Path("/etc/nginx")):
         print("Database restore and HTTPS route verification complete.", flush=True)
 
 
-def write_clash_settings(database, values):
+def write_format_settings(database, kind, values):
+    keys = (f"sub{kind}Path", f"sub{kind}URI")
     with contextlib.closing(sqlite3.connect(database)) as db, db:
-        for key in ("subClashPath", "subClashURI"):
+        for key in keys:
             db.execute("DELETE FROM settings WHERE key = ?", (key,))
             if key in values:
                 db.execute("INSERT INTO settings (key, value) VALUES (?, ?)", (key, values[key]))
 
 
-def sync_subscription_formats(base, nginx=Path("/etc/nginx"), *, clash_path=None):
+def managed_manual_json_route(path, public, backend, port):
+    """Recognize only the exact temporary route created by the earlier manual JSON fix."""
+    saved = config_snapshot(path)
+    if saved is None:
+        return None
+    expected = f"""# Custom JSON Subscription Route
+location ^~ {public} {{
+    proxy_pass http://127.0.0.1:{port}{backend};
+
+    proxy_http_version 1.1;
+
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+
+    proxy_read_timeout 1d;
+    proxy_send_timeout 1d;
+
+    proxy_buffering off;
+    proxy_request_buffering off;
+
+    proxy_redirect off;
+}}
+"""
+    actual = saved[0].decode("utf-8").replace("\r\n", "\n")
+    if actual.strip() != expected.strip():
+        raise RestoreError(
+            "The existing json-custom-path.conf differs from the temporary JSON route; "
+            "inspect it before changing subscription paths."
+        )
+    return saved
+
+
+def sync_subscription_formats(base, nginx=Path("/etc/nginx"), *, clash_path=None, json_path=None):
+    if clash_path is not None and json_path is not None:
+        raise RestoreError("Change only one subscription format at a time.")
     state = read_env(base / "state.env")
     domain = state["DOMAIN"].lower()
     port = int(state["SUBSCRIPTION_PORT"])
@@ -378,7 +415,7 @@ def sync_subscription_formats(base, nginx=Path("/etc/nginx"), *, clash_path=None
     site = nginx / "sites-available" / f"3xui-{domain}"
     enabled = nginx / "sites-enabled" / site.name
     if not (enabled.exists() or enabled.is_symlink()):
-        if clash_path is not None:
+        if clash_path is not None or json_path is not None:
             raise RestoreError("Set up the managed HTTPS site first.")
         return
     if not enabled.is_symlink() or enabled.resolve() != checked_file(site):
@@ -388,23 +425,53 @@ def sync_subscription_formats(base, nginx=Path("/etc/nginx"), *, clash_path=None
     with contextlib.closing(read_db(database)) as db:
         original = settings(db)
     config = original
-    if clash_path is not None:
-        clash_path = "/" + clash_path.strip().removeprefix("/").removesuffix("/") + "/"
-        if not SAFE_PATH.fullmatch(clash_path) or clash_path.startswith("/smite-node/"):
-            raise RestoreError("Enter a Clash path such as mihomo or /mihomo/. Use letters, digits, hyphens, or underscores in each segment.")
-        if original.get("subEnable") == "false" or original.get("subClashEnable") != "true":
-            raise RestoreError("Enable the Clash / Mihomo subscription in the panel first.")
-        config = {**original, "subClashPath": clash_path, "subClashURI": f"https://{domain}{clash_path}"}
+    change_kind = None
+    requested_path = clash_path if clash_path is not None else json_path
+    if requested_path is not None:
+        change_kind = "Clash" if clash_path is not None else "Json"
+        normalized = "/" + requested_path.strip().strip("/") + "/"
+        if not SAFE_PATH.fullmatch(normalized) or normalized.startswith("/smite-node/"):
+            label = "Clash" if change_kind == "Clash" else "JSON"
+            raise RestoreError(
+                f"Enter a {label} path such as {change_path_example(change_kind)}. "
+                "Use letters, digits, hyphens, or underscores in each segment."
+            )
+        enable_key = f"sub{change_kind}Enable"
+        if original.get("subEnable") == "false" or original.get(enable_key) != "true":
+            label = "Clash / Mihomo" if change_kind == "Clash" else "JSON"
+            raise RestoreError(f"Enable the {label} subscription in the panel first.")
+        config = {
+            **original,
+            f"sub{change_kind}Path": normalized,
+            f"sub{change_kind}URI": f"https://{domain}{normalized}",
+        }
+
     subdir = nginx / f"u-opti-3xui-subscription-{domain}"
     if subdir.is_symlink():
         raise RestoreError("Unexpected Nginx routing directory.")
     snippet = subdir / "restored-formats.conf"
     saved_snippet = config_snapshot(snippet)
+
+    # The earlier manual fix created this one-off file. When it matches the
+    # active JSON settings exactly, migrate it into the canonical managed
+    # restored-formats.conf to avoid duplicate Nginx locations.
+    legacy_json_file = subdir / "json-custom-path.conf"
+    legacy_json_saved = None
+    if legacy_json_file.exists() or legacy_json_file.is_symlink():
+        if original.get("subJsonEnable") != "true":
+            raise RestoreError("A temporary JSON route exists, but JSON subscription is disabled.")
+        old_backend = route_path(original.get("subJsonPath") or "/json/")
+        old_public = public_path(original, "subJsonURI", old_backend, domain)
+        legacy_json_saved = managed_manual_json_route(
+            legacy_json_file, old_public, old_backend, port
+        )
+
     if not saved_snippet and not (
         config.get("subEnable") != "false"
         and any(config.get(key) == "true" for key in ("subClashEnable", "subJsonEnable"))
     ):
-        return
+        if legacy_json_saved is None:
+            return
 
     if (config.get("subListen") != "127.0.0.1" or config.get("subPort") != str(port)
             or config.get("subCertFile") or config.get("subKeyFile")):
@@ -427,9 +494,8 @@ def sync_subscription_formats(base, nginx=Path("/etc/nginx"), *, clash_path=None
     current_site = saved_site[0].decode()
     updated_site = render_site(current_site, panel, panel, include)
     content = dedicated.encode()
-    if (clash_path is None or config == original) and current_site == updated_site and (
-        (saved_snippet is None and not content) or (saved_snippet and saved_snippet[0] == content)
-    ):
+    if (config == original and legacy_json_saved is None and current_site == updated_site and
+            ((saved_snippet is None and not content) or (saved_snippet and saved_snippet[0] == content))):
         return
 
     container = state["CONTAINER_NAME"]
@@ -440,6 +506,14 @@ def sync_subscription_formats(base, nginx=Path("/etc/nginx"), *, clash_path=None
     run("nginx", "-t")
     subdir.mkdir(mode=0o700, exist_ok=True)
     stopped = settings_changed = start_requested = False
+    backup = None
+    if changing:
+        backup = Path(tempfile.mkdtemp(dir=base, prefix=f"pre-{change_kind.lower()}-path-"))
+        print(f"{change_kind} path recovery files: {backup}", flush=True)
+    elif legacy_json_saved is not None:
+        backup = Path(tempfile.mkdtemp(dir=base, prefix="pre-json-route-migration-"))
+        print(f"JSON route migration recovery files: {backup}", flush=True)
+
     try:
         if changing:
             stopped = True
@@ -447,35 +521,41 @@ def sync_subscription_formats(base, nginx=Path("/etc/nginx"), *, clash_path=None
             with contextlib.closing(read_db(database)) as db:
                 if settings(db) != original:
                     raise RestoreError("Panel settings changed during preparation. Run the command again.")
-            backup = Path(tempfile.mkdtemp(dir=base, prefix="pre-clash-path-"))
             snapshot_sqlite(database, backup / "x-ui.db")
-            for path, saved in ((site, saved_site), (snippet, saved_snippet)):
+            for path, saved in ((site, saved_site), (snippet, saved_snippet),
+                                (legacy_json_file, legacy_json_saved)):
                 if saved is not None:
                     atomic_file(backup / path.name, saved[0], 0o600)
-            print(f"Clash path recovery files: {backup}", flush=True)
-            write_clash_settings(database, config)
+            write_format_settings(database, change_kind, config)
             settings_changed = True
+        elif legacy_json_saved is not None:
+            atomic_file(backup / legacy_json_file.name, legacy_json_saved[0], 0o600)
+
         if current_site != updated_site:
             atomic_file(site, updated_site.encode(), *saved_site[1:])
         if content:
             atomic_file(snippet, content, 0o600)
         else:
             snippet.unlink(missing_ok=True)
+        if legacy_json_saved is not None:
+            legacy_json_file.unlink()
         run("nginx", "-t")
         run("systemctl", "reload", "nginx")
         if changing:
             start_requested = True
             run("docker", "start", container, timeout=60)
             with tempfile.TemporaryDirectory(dir=backup) as work:
-                clash_routes = [route for route in routes if route[0] == "subClashURI"]
-                verify_routes(domain, panel, clash_routes, subscription_ids(database), Path(work))
+                requested_key = f"sub{change_kind}URI"
+                changed_routes = [route for route in routes if route[0] == requested_key]
+                verify_routes(domain, panel, changed_routes, subscription_ids(database), Path(work))
     except (OSError, ValueError, RestoreError, sqlite3.Error, subprocess.SubprocessError, KeyboardInterrupt):
         try:
             if start_requested:
                 run("docker", "stop", container, timeout=60)
             if settings_changed:
-                write_clash_settings(database, original)
+                write_format_settings(database, change_kind, original)
             put_snapshot(snippet, saved_snippet)
+            put_snapshot(legacy_json_file, legacy_json_saved)
             if current_site != updated_site:
                 put_snapshot(site, saved_site)
             if stopped:
@@ -485,10 +565,15 @@ def sync_subscription_formats(base, nginx=Path("/etc/nginx"), *, clash_path=None
         except (OSError, sqlite3.Error, subprocess.SubprocessError) as rollback_error:
             raise RestoreError(f"Automatic rollback incomplete: {rollback_error}") from rollback_error
         raise
-    if clash_path is not None:
-        print(f"Clash subscription base URL: https://{domain}{clash_path}", flush=True)
+
+    if change_kind is not None:
+        print(f"{change_kind} subscription base URL: https://{domain}{normalized}", flush=True)
     else:
         print("3x-UI HTTPS subscription formats synchronized.", flush=True)
+
+
+def change_path_example(kind):
+    return "mihomo or /mihomo/" if kind == "Clash" else "json or /json/"
 
 
 def main():
@@ -497,11 +582,14 @@ def main():
     modes = parser.add_mutually_exclusive_group(required=True)
     modes.add_argument("--sync-subscription-formats", action="store_true")
     modes.add_argument("--change-clash-path", metavar="PATH")
+    modes.add_argument("--change-json-path", metavar="PATH")
     modes.add_argument("backup", type=Path, nargs="?")
     args = parser.parse_args()
     action = "Restore"
     if args.change_clash_path is not None:
         action = "Clash path change"
+    elif args.change_json_path is not None:
+        action = "JSON path change"
     elif args.sync_subscription_formats:
         action = "Subscription route sync"
     try:
@@ -514,7 +602,8 @@ def main():
             base = Path("/opt/3x-ui/instances") / args.instance
             with (base / ".sqlite-restore.lock").open("a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                sync_subscription_formats(base, clash_path=args.change_clash_path)
+                sync_subscription_formats(base, clash_path=args.change_clash_path,
+                                           json_path=args.change_json_path)
         else:
             restore(args.instance, args.backup)
     except (OSError, KeyError, ValueError, RestoreError, sqlite3.Error, subprocess.SubprocessError, KeyboardInterrupt) as exc:

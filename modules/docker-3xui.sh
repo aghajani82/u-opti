@@ -4224,16 +4224,52 @@ docker_3xui_change_clash_path_menu() {
 }
 
 
+docker_3xui_change_json_path_menu() {
+    docker_3xui_select_instance || return 0
+
+    local path answer current
+    local db="$DOCKER_3XUI_DIR/db/x-ui.db"
+    if [[ ! -f "$db" || -L "$db" ]]; then
+        echo "ERROR: The selected instance database is unavailable."
+        printf '%s\n' "Press Enter to return..."
+        read -r answer || return 0
+        return 0
+    fi
+
+    current="$(sqlite3 -readonly "$db" "SELECT value FROM settings WHERE key='subJsonPath' LIMIT 1;" 2>/dev/null || true)"
+    printf 'Current JSON URI Path: %s\n' "${current:-not configured}"
+    printf '%s\n' "Enter a new JSON URI path (example: /my-json/ or my-json), or Enter to cancel:"
+    read -r path || return 0
+    [[ -n "$path" ]] || return 0
+
+    printf '%s\n' "This updates JSON URI Path, JSON Reverse Proxy URI and its managed HTTPS route."
+    printf '%s\n' "The selected 3x-UI container will restart briefly. Existing JSON links will change."
+    printf '%s\n' "Apply the JSON URI path change? [y/N]:"
+    read -r answer || return 0
+    if [[ "$answer" == [yY] ]]; then
+        python3 -B "$(dirname "${BASH_SOURCE[0]}")/docker-3xui-db-restore.py" \
+            --instance "$DOCKER_3XUI_SELECTED_INSTANCE_ID" --change-json-path "$path" ||
+            echo "JSON URI path change failed. See the diagnostic above."
+    else
+        echo "JSON URI path change cancelled."
+    fi
+    printf '%s\n' "Press Enter to return..."
+    read -r answer || return 0
+}
+
+
 docker_3xui_subscription_url_menu() {
     local choice
     while true; do
         printf '\n%s\n' "Change Subscription URL" \
-            "1) Change standard subscription URL" "2) Change Clash URI Path" "0) Back" \
-            "Please enter your selection [0-2]:"
+            "1) Change standard subscription URL" "2) Change Clash URI Path" \
+            "3) Change JSON URI Path" "0) Back" \
+            "Please enter your selection [0-3]:"
         read -r choice || return 0
         case "$choice" in
             1) docker_3xui_change_subscription_url ;;
             2) docker_3xui_change_clash_path_menu ;;
+            3) docker_3xui_change_json_path_menu ;;
             0) return ;;
             *) echo "Invalid selection!" ;;
         esac
