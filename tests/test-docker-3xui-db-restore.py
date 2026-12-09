@@ -213,7 +213,7 @@ class RestoreTests(unittest.TestCase):
         self.set_clash_paths("/mihomo/", "/clash-backend/")
         self.set_json_paths("/json/", "/json-backend/")
         original = restore.subscription_ids(self.live)
-        with mock.patch.object(restore, "run", return_value="true") as run, \\
+        with mock.patch.object(restore, "run", return_value="true") as run, \
              mock.patch.object(restore, "verify_routes") as verify:
             restore.sync_subscription_formats(self.base, self.nginx, json_path="new-json")
         with contextlib.closing(restore.read_db(self.live)) as db:
@@ -235,7 +235,7 @@ class RestoreTests(unittest.TestCase):
     def test_change_json_path_rolls_back_failed_https_probe(self):
         self.set_json_paths("/json/", "/json-backend/")
         before = self.site.read_bytes()
-        with mock.patch.object(restore, "run", return_value="true") as run, \\
+        with mock.patch.object(restore, "run", return_value="true") as run, \
              mock.patch.object(restore, "verify_routes", side_effect=restore.RestoreError("Invalid JSON")):
             with self.assertRaisesRegex(restore.RestoreError, "Invalid JSON"):
                 restore.sync_subscription_formats(self.base, self.nginx, json_path="/new-json/")
@@ -261,10 +261,10 @@ class RestoreTests(unittest.TestCase):
         legacy = self.snippet.with_name("json-custom-path.conf")
         legacy.parent.mkdir(parents=True)
         legacy.write_text(
-            "# Custom JSON Subscription Route\\n"
-            "location ^~ /json/ {\\n"
-            "    proxy_pass http://127.0.0.1:2095/json/;\\n"
-            "}\\n"
+            "# Custom JSON Subscription Route\n"
+            "location ^~ /json/ {\n"
+            "    proxy_pass http://127.0.0.1:2095/json/;\n"
+            "}\n"
         )
         with mock.patch.object(restore, "run") as run:
             restore.sync_subscription_formats(self.base, self.nginx)
