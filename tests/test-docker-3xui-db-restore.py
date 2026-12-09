@@ -265,7 +265,7 @@ class RestoreTests(unittest.TestCase):
             ("/nested/v2-json/", "/nested/v2-json/"),
             ("  /json-v2/  ", "/json-v2/"),
         )
-        with mock.patch.object(restore, "run", return_value="true"), \\
+        with mock.patch.object(restore, "run", return_value="true"), \
              mock.patch.object(restore, "verify_routes"):
             for supplied, expected in variants:
                 with self.subTest(supplied=supplied):
@@ -352,7 +352,7 @@ class RestoreTests(unittest.TestCase):
         original_site = self.site.read_bytes()
         original_database = self.live.read_bytes()
 
-        with mock.patch.object(restore, "run") as run, \\
+        with mock.patch.object(restore, "run") as run, \
              self.assertRaisesRegex(restore.RestoreError, "not a recognized"):
             restore.sync_subscription_formats(self.base, self.nginx)
 
