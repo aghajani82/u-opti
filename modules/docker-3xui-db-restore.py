@@ -479,8 +479,6 @@ def sync_subscription_formats(base, nginx=Path("/etc/nginx"), *, clash_path=None
     if legacy_json_file.exists() or legacy_json_file.is_symlink():
         if original.get("subJsonEnable") != "true":
             raise RestoreError("A temporary JSON route exists, but JSON subscription is disabled.")
-        old_backend = route_path(original.get("subJsonPath") or "/json/")
-        old_public = public_path(original, "subJsonURI", old_backend, domain)
         legacy_json_saved = managed_manual_json_route(legacy_json_file, port)
 
     if not saved_snippet and not (
