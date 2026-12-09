@@ -371,19 +371,34 @@ def write_format_settings(database, kind, values):
 
 
 def managed_manual_json_route(path, public, backend, port):
-    """Recognize only the temporary route created by the earlier manual JSON fix."""
+    """Recognize only the exact temporary route created by the earlier manual JSON fix."""
     saved = config_snapshot(path)
     if saved is None:
         return None
-    content = saved[0].decode("utf-8")
-    locations = re.findall(r"(?m)^\s*location\s+\^~\s+(\S+)\s*\{", content)
-    proxies = re.findall(r"(?m)^\s*proxy_pass\s+(https?://\S+);", content)
-    if ("# Custom JSON Subscription Route" not in content.splitlines()
-            or locations != [public]
-            or proxies != [f"http://127.0.0.1:{port}{backend}"]
-            or re.search(r"(?m)^\s*(?:server|include)\s", content)):
+    expected = f"""# Custom JSON Subscription Route
+location ^~ {public} {{
+    proxy_pass http://127.0.0.1:{port}{backend};
+
+    proxy_http_version 1.1;
+
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+
+    proxy_read_timeout 1d;
+    proxy_send_timeout 1d;
+
+    proxy_buffering off;
+    proxy_request_buffering off;
+
+    proxy_redirect off;
+}}
+"""
+    actual = saved[0].decode("utf-8").replace("\r\n", "\n")
+    if actual.strip() != expected.strip():
         raise RestoreError(
-            "The existing json-custom-path.conf is not the recognized temporary JSON route; "
+            "The existing json-custom-path.conf differs from the temporary JSON route; "
             "inspect it before changing subscription paths."
         )
     return saved
