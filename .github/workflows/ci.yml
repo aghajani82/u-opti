@@ -314,6 +314,8 @@ jobs:
         shell: bash
         run: |
           bash -n modules/smite-node-pairing-wizard.sh
+          bash -n modules/docker-3xui.sh
+          python3 -m py_compile modules/docker-3xui-db-restore.py tests/test-docker-3xui-db-restore.py
           python3 -m py_compile modules/smite-node-pairing.py tests/test-smite-node-pairing.py
           python3 -B tests/test-smite-node-pairing.py -v
           python3 -B tests/test-docker-3xui-xhttp-guard.py -v
