@@ -6,7 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-No unreleased changes are currently documented.
+### Fixed
+
+- Render Sanaei HTTPS HTTP/2 directives according to the installed Nginx version, retaining support for Nginx 1.24 and avoiding the removed/unknown standalone directive on older releases.
+- Create a minimal U-OPTI default-site index during Nginx setup only when no index exists; preserve an already installed FakeSite or custom homepage.
+
+### Validation
+
+- Add offline regression coverage for legacy/modern Nginx syntax, runtime version detection, vhost rendering, and non-destructive default-site bootstrap.
 
 ## [0.18.1] - 2026-11-20
 
