@@ -17,7 +17,6 @@ DOCKER_3XUI_NGINX_SITES_AVAILABLE="/etc/nginx/sites-available"
 DOCKER_3XUI_NGINX_SITES_ENABLED="/etc/nginx/sites-enabled"
 
 DOCKER_3XUI_NGINX_ACME_ROOT="/var/www/u-opti-acme"
-DOCKER_3XUI_NGINX_DEFAULT_ROOT="${DOCKER_3XUI_NGINX_DEFAULT_ROOT:-/var/www/u-opti-default}"
 DOCKER_3XUI_NGINX_ACME_CONF_DIR="/etc/nginx/conf.d"
 DOCKER_3XUI_NGINX_SHARED_BACKUP_ROOT="${DOCKER_3XUI_NGINX_SHARED_BACKUP_ROOT:-/root/u-opti-backups}"
 
@@ -151,69 +150,6 @@ docker_3xui_nginx_http2_directives() {
     fi
 
     docker_3xui_nginx_http2_directives_for_version "$version"
-}
-
-# Ensure the central FakeSite document root is usable on a fresh host.
-# Preserve any existing user-installed site; the minimal page is only a
-# fallback until the operator installs a FakeSite template.
-docker_3xui_nginx_ensure_default_site() {
-    local default_root="${1:-$DOCKER_3XUI_NGINX_DEFAULT_ROOT}"
-    local index_path="$default_root/index.html"
-    local temp_path=""
-
-    if [[ ! -d "$default_root" ]]; then
-        install -d -m 0755 "$default_root" || {
-            echo "ERROR: Failed to create the U-OPTI default website root:"
-            echo "$default_root"
-            return 1
-        }
-    fi
-
-    if [[ -e "$index_path" || -L "$index_path" ]]; then
-        if [[ ! -f "$index_path" ]]; then
-            echo "ERROR: Existing default website index is not a regular file:"
-            echo "$index_path"
-            return 1
-        fi
-        return 0
-    fi
-
-    temp_path="$(mktemp "$default_root/.index.html.u-opti.XXXXXX")" || return 1
-    if ! cat > "$temp_path" <<'EOF_HTML'
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Welcome</title>
-</head>
-<body>
-</body>
-</html>
-EOF_HTML
-    then
-        rm -f "$temp_path"
-        return 1
-    fi
-
-    chmod 0644 "$temp_path" || {
-        rm -f "$temp_path"
-        return 1
-    }
-
-    if [[ -e "$index_path" || -L "$index_path" ]]; then
-        rm -f "$temp_path"
-        [[ -f "$index_path" ]] || {
-            echo "ERROR: Default website index appeared but is not a regular file."
-            return 1
-        }
-        return 0
-    fi
-
-    mv "$temp_path" "$index_path" || {
-        rm -f "$temp_path"
-        return 1
-    }
 }
 
 docker_3xui_nginx_load_compat() {
@@ -819,15 +755,10 @@ EOF_CONF
         return 1
     fi
 
-    if ! docker_3xui_nginx_ensure_default_site; then
-        rm -f "$temp_path"
-        return 1
-    fi
-
     cat >> "$temp_path" <<EOF_PANEL_PATH
 
     # U-OPTI Central FakeSite
-    root $DOCKER_3XUI_NGINX_DEFAULT_ROOT;
+    root /var/www/u-opti-default;
     index index.html;
 
     location / {
@@ -1460,8 +1391,6 @@ docker_3xui_nginx_custom_domain_write_site() {
     temp_path="${site_path}.u-opti-new"
     server_names="$(docker_3xui_nginx_build_server_names "$DOCKER_3XUI_CUSTOM_DOMAIN")"
 
-    docker_3xui_nginx_ensure_default_site || return 1
-
     case "$DOCKER_3XUI_CUSTOM_MODE" in
         proxy_instance)
             cat > "$temp_path" <<EOF_CONF
@@ -1484,7 +1413,7 @@ $(docker_3xui_nginx_http2_directives)
     ssl_session_cache shared:SSL:10m;
     ssl_session_timeout 10m;
 
-    root $DOCKER_3XUI_NGINX_DEFAULT_ROOT;
+    root /var/www/u-opti-default;
     index index.html;
 
     location / {
@@ -1557,7 +1486,7 @@ $(docker_3xui_nginx_http2_directives)
     ssl_session_cache shared:SSL:10m;
     ssl_session_timeout 10m;
 
-    root $DOCKER_3XUI_NGINX_DEFAULT_ROOT;
+    root /var/www/u-opti-default;
     index index.html;
 
     location / {
@@ -1650,6 +1579,7 @@ docker_3xui_nginx_custom_domain_show_result() {
 }
 
 docker_3xui_nginx_custom_domain_ssl_only() {
+    local default_root="/var/www/u-opti-default"
     local site_path
     local temp_path
     local server_names
@@ -1661,7 +1591,22 @@ docker_3xui_nginx_custom_domain_ssl_only() {
     echo
     echo "Preparing default website root..."
 
-    docker_3xui_nginx_ensure_default_site || return 1
+    mkdir -p "$default_root" || return 1
+
+    if [[ ! -f "$default_root/index.html" ]]; then
+        cat > "$default_root/index.html" <<'EOF_HTML'
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Welcome</title>
+</head>
+<body>
+</body>
+</html>
+EOF_HTML
+    fi
 
     docker_3xui_nginx_custom_domain_prepare_acme || return 1
 
@@ -1690,7 +1635,7 @@ $(docker_3xui_nginx_http2_directives)
     ssl_session_cache shared:SSL:10m;
     ssl_session_timeout 10m;
 
-    root $DOCKER_3XUI_NGINX_DEFAULT_ROOT;
+    root $default_root;
     index index.html;
 
     location / {
