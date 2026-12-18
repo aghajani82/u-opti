@@ -254,6 +254,13 @@ jobs:
           set -euo pipefail
           python3 -B tests/test-docker-3xui-fork-image.py -v
 
+      - name: Test Sanaei Nginx HTTP/2 compatibility across versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m py_compile tests/test-docker-3xui-nginx-compat.py
+          python3 -B tests/test-docker-3xui-nginx-compat.py -v
+
       - name: Lock install/update downloads to a single immutable GitHub SHA (mocked, offline)
         shell: bash
         run: |

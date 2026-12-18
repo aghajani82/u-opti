@@ -110,6 +110,48 @@ docker_3xui_nginx_get_certbot() {
 }
 
 
+# Render the HTTP/2 syntax supported by the installed Nginx version.
+# The standalone "http2 on" directive was added in Nginx 1.25.1; older
+# releases (including Ubuntu 24.04's 1.24.x package) require the listen
+# parameter. Unknown versions use the backwards-compatible listen syntax.
+docker_3xui_nginx_http2_directives_for_version() {
+    local version="${1:-}"
+    local major="" minor="" patch=""
+
+    if [[ "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+        major="${BASH_REMATCH[1]}"
+        minor="${BASH_REMATCH[2]}"
+        patch="${BASH_REMATCH[3]}"
+    else
+        version=""
+    fi
+
+    if [[ -n "$version" ]] &&
+       (( major > 1 || (major == 1 && (minor > 25 || (minor == 25 && patch >= 1)) ) )); then
+        printf '%s\n' \
+            '    listen 443 ssl;' \
+            '    listen [::]:443 ssl;' \
+            '    http2 on;'
+    else
+        printf '%s\n' \
+            '    listen 443 ssl http2;' \
+            '    listen [::]:443 ssl http2;'
+    fi
+}
+
+docker_3xui_nginx_http2_directives() {
+    local version=""
+
+    if command -v nginx >/dev/null 2>&1; then
+        version="$(
+            nginx -v 2>&1 |
+                sed -nE 's#.*(nginx|openresty)/([0-9]+\.[0-9]+\.[0-9]+).*#\2#p'
+        )"
+    fi
+
+    docker_3xui_nginx_http2_directives_for_version "$version"
+}
+
 docker_3xui_nginx_load_compat() {
     local domain=""
     local panel_port=""
@@ -694,9 +736,7 @@ $DOCKER_3XUI_NGINX_MARKER
 server {
     server_tokens off;
 
-    listen 443 ssl;
-    listen [::]:443 ssl;
-    http2 on;
+$(docker_3xui_nginx_http2_directives)
 
     server_name $DOCKER_3XUI_NGINX_DOMAIN;
 
@@ -1362,9 +1402,7 @@ $DOCKER_3XUI_NGINX_CUSTOM_MARKER
 server {
     server_tokens off;
 
-    listen 443 ssl;
-    listen [::]:443 ssl;
-    http2 on;
+$(docker_3xui_nginx_http2_directives)
 
     server_name $server_names;
 
@@ -1437,9 +1475,7 @@ $DOCKER_3XUI_NGINX_CUSTOM_MARKER
 server {
     server_tokens off;
 
-    listen 443 ssl;
-    listen [::]:443 ssl;
-    http2 on;
+$(docker_3xui_nginx_http2_directives)
 
     server_name $server_names;
 
@@ -1588,9 +1624,7 @@ $DOCKER_3XUI_NGINX_CUSTOM_MARKER
 server {
     server_tokens off;
 
-    listen 443 ssl;
-    listen [::]:443 ssl;
-    http2 on;
+$(docker_3xui_nginx_http2_directives)
 
     server_name $server_names;
 

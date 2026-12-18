@@ -6,7 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-No unreleased changes are currently documented.
+### Fixed
+
+- Render Sanaei HTTPS HTTP/2 directives according to the installed Nginx version, retaining support for Nginx 1.24 and avoiding the unsupported standalone directive on older releases.
+
+### Validation
+
+- Add offline regression coverage for legacy/modern Nginx syntax, runtime version detection, and vhost rendering.
 
 ## [0.18.1] - 2026-11-20
 
