@@ -184,7 +184,11 @@ class SanaeiNginxCompatibilityTests(unittest.TestCase):
         self.assertEqual(source.count("http2 on;"), 1)  # helper output only
         self.assertGreaterEqual(
             source.count("docker_3xui_nginx_ensure_default_site || return 1"),
-            3,
+            2,
+        )
+        self.assertIn(
+            "if ! docker_3xui_nginx_ensure_default_site;",
+            source,
         )
 
 
