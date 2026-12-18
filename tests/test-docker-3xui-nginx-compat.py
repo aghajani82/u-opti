@@ -108,7 +108,7 @@ class SanaeiNginxCompatibilityTests(unittest.TestCase):
                     bin_dir / "nginx",
                     """
                     if [[ "$1" == "-v" ]]; then
-                        echo "nginx version: nginx/\${FAKE_NGINX_VERSION}" >&2
+                        echo "nginx version: nginx/${FAKE_NGINX_VERSION}" >&2
                         exit 0
                     fi
                     if [[ "$1" == "-t" || "$1" == "-T" ]]; then
