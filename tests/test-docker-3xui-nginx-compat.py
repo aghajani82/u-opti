@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression tests for Sanaei Nginx compatibility and default-site bootstrap."""
+"""Regression tests for Sanaei Nginx HTTP/2 version compatibility."""
 
 from __future__ import annotations
 
