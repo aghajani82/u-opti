@@ -95,32 +95,6 @@ class SanaeiNginxCompatibilityTests(unittest.TestCase):
         self.assertIn("listen 443 ssl http2;", output)
         self.assertNotIn("http2 on;", output)
 
-    def test_default_site_is_created_only_when_missing(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "new-site"
-            run_bash(
-                f"""
-                source {MODULE!s}
-                docker_3xui_nginx_ensure_default_site {root!s}
-                """
-            )
-            index = root / "index.html"
-            self.assertTrue(index.is_file())
-            self.assertIn("<title>Welcome</title>", index.read_text(encoding="utf-8"))
-            self.assertEqual(index.stat().st_mode & 0o777, 0o644)
-
-            custom_root = Path(tmp) / "custom-site"
-            custom_root.mkdir()
-            custom_index = custom_root / "index.html"
-            custom_index.write_text("custom site", encoding="utf-8")
-            run_bash(
-                f"""
-                source {MODULE!s}
-                docker_3xui_nginx_ensure_default_site {custom_root!s}
-                """
-            )
-            self.assertEqual(custom_index.read_text(encoding="utf-8"), "custom site")
-
     def test_standard_site_writer_renders_legacy_and_modern_http2(self) -> None:
         for version, expected, unexpected in (
             ("1.24.0", "listen 443 ssl http2;", "http2 on;"),
@@ -157,7 +131,6 @@ class SanaeiNginxCompatibilityTests(unittest.TestCase):
                     f"""
                     source {MODULE!s}
                     mkdir -p "$TEST_ROOT/sites-available"
-                    DOCKER_3XUI_NGINX_DEFAULT_ROOT="$TEST_ROOT/www"
                     DOCKER_3XUI_NGINX_SITES_AVAILABLE="$TEST_ROOT/sites-available"
                     DOCKER_3XUI_NGINX_SITES_ENABLED="$TEST_ROOT/sites-enabled"
                     DOCKER_3XUI_NGINX_DOMAIN="example.test"
@@ -173,7 +146,6 @@ class SanaeiNginxCompatibilityTests(unittest.TestCase):
                 text = site.read_text(encoding="utf-8")
                 self.assertIn(expected, text)
                 self.assertNotIn(unexpected, text)
-                self.assertTrue((tmp_path / "www" / "index.html").is_file())
                 self.assertTrue(
                     (tmp_path / "sites-enabled" / "3xui-example.test").is_symlink()
                 )
@@ -182,14 +154,6 @@ class SanaeiNginxCompatibilityTests(unittest.TestCase):
         source = MODULE.read_text(encoding="utf-8")
         self.assertEqual(source.count("$(docker_3xui_nginx_http2_directives)"), 4)
         self.assertEqual(source.count("http2 on;"), 1)  # helper output only
-        self.assertGreaterEqual(
-            source.count("docker_3xui_nginx_ensure_default_site || return 1"),
-            2,
-        )
-        self.assertIn(
-            "if ! docker_3xui_nginx_ensure_default_site;",
-            source,
-        )
 
 
 if __name__ == "__main__":
