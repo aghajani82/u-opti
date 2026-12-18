@@ -42,8 +42,8 @@ class SanaeiNginxCompatibilityTests(unittest.TestCase):
         )
         self.assertEqual(
             output,
-            "    listen 443 ssl http2;\n"
-            "    listen [::]:443 ssl http2;\n" * 2,
+            ("    listen 443 ssl http2;\n"
+             "    listen [::]:443 ssl http2;\n") * 2,
         )
         self.assertNotIn("http2 on;", output)
 
@@ -156,6 +156,7 @@ class SanaeiNginxCompatibilityTests(unittest.TestCase):
                 run_bash(
                     f"""
                     source {MODULE!s}
+                    mkdir -p "$TEST_ROOT/sites-available"
                     DOCKER_3XUI_NGINX_DEFAULT_ROOT="$TEST_ROOT/www"
                     DOCKER_3XUI_NGINX_SITES_AVAILABLE="$TEST_ROOT/sites-available"
                     DOCKER_3XUI_NGINX_SITES_ENABLED="$TEST_ROOT/sites-enabled"
