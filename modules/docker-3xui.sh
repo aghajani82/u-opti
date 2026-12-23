@@ -3,7 +3,7 @@
 # U-OPTI - 3x-UI Docker Management
 # v0.13.0
 
-DOCKER_3XUI_IMAGE="ghcr.io/mhsanaei/3x-ui:v3.13.0"
+DOCKER_3XUI_IMAGE="ghcr.io/aghajani82/3x-ui:main"
 DOCKER_3XUI_CONTAINER="3xui"
 DOCKER_3XUI_DIR="/opt/3x-ui"
 DOCKER_3XUI_COMPOSE_FILE="$DOCKER_3XUI_DIR/docker-compose.yml"
@@ -2439,7 +2439,7 @@ docker_3xui_restore() {
 
     local restore_mode backup
     printf '%s\n' "1) Restore a U-OPTI backup (Compose, database and certificates)"
-    printf '%s\n' "2) Restore a panel SQLite export and keep its HTTPS URLs"
+    printf '%s\n' "2) Restore a panel SQLite export (remap HTTPS host; preserve URL paths)"
     printf '%s\n' "0) Back"
     read -rp "Restore mode [0-2] (default 1): " restore_mode || return
     case "${restore_mode:-1}" in
@@ -4030,7 +4030,7 @@ docker_3xui_change_version() {
     read -r choice || return 0
     case "$choice" in
         1)
-            printf '%s\n' "Enter a release version (example: v3.10.0), or Enter to cancel:"
+            printf '%s\n' "Enter an official Sanaei release (example: v3.13.0), or Enter to cancel:"
             read -r version || return 0
             [[ -n "$version" ]] || return 0
             if [[ ! "$version" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
