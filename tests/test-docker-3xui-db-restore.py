@@ -86,9 +86,11 @@ class RestoreTests(unittest.TestCase):
         }, "destination")
         create_database(self.source, {
             "webBasePath": "/old-panel/", "webPort": "2087", "subPort": "2096",
-            "subPath": "/old-backend/", "subURI": "https://example.org/old-sub/",
+            "subPath": "/old-backend/", "subURI": "https://kolbe1.ir/old-sub/",
             "subClashEnable": "true", "subClashPath": "/clash-backend/",
-            "subClashURI": "https://example.org/mihomo/",
+            "subClashURI": "https://kolbe1.ir/mihomo/",
+            "subJsonEnable": "true", "subJsonPath": "/json-backend/",
+            "subJsonURI": "https://kolbe1.ir/custom-json/",
         }, "original-client")
 
     def do_restore(self, failure=None):
@@ -105,10 +107,12 @@ class RestoreTests(unittest.TestCase):
             restore.restore_locked("01", self.base, self.source, self.nginx)
             return verify.call_args.args
 
-    def test_old_urls_and_identifier_with_destination_ports(self):
+    def test_foreign_https_urls_are_remapped_and_all_paths_are_preserved(self):
         _, panel, routes, subs, _ = self.do_restore()
         self.assertEqual(panel, "/old-panel/")
+        self.assertIn(("subURI", "/old-sub/", "/sub/"), routes)
         self.assertIn(("subClashURI", "/mihomo/", "/clash-backend/"), routes)
+        self.assertIn(("subJsonURI", "/custom-json/", "/json-backend/"), routes)
         self.assertEqual(subs, ["original-client"])
         with contextlib.closing(restore.read_db(self.live)) as db:
             config = restore.settings(db)
@@ -116,12 +120,22 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(config["subPort"], "2095")
         self.assertEqual(config["secret"], "destination-secret")
         self.assertEqual(config["subURI"], "https://example.org/old-sub/")
+        self.assertEqual(config["subClashURI"], "https://example.org/mihomo/")
+        self.assertEqual(config["subJsonURI"], "https://example.org/custom-json/")
         self.assertEqual(config["subPath"], "/sub/")
-        self.assertIn("127.0.0.1:2095/clash-backend/;", self.snippet.with_name("restored-formats.conf").read_text())
+        managed = self.snippet.with_name("restored-formats.conf").read_text()
+        self.assertIn("127.0.0.1:2095/clash-backend/;", managed)
+        self.assertIn("127.0.0.1:2095/json-backend/;", managed)
         self.assertIn("rewrite ^/old-sub/(.*)$ /sub/$1 last;", self.snippet.read_text())
         self.assertIn("location ^~ /old-panel/ {", self.site.read_text())
         self.assertEqual(self.compat.read_text(), "WEB_BASE_PATH=/old-panel/\n")
         self.assertEqual(restore.subscription_ids(self.live), ["original-client"])
+        # The imported export stays untouched; only the staged destination copy is rewritten.
+        with contextlib.closing(restore.read_db(self.source)) as db:
+            source_config = restore.settings(db)
+        self.assertEqual(source_config["subURI"], "https://kolbe1.ir/old-sub/")
+        self.assertEqual(source_config["subClashURI"], "https://kolbe1.ir/mihomo/")
+        self.assertEqual(source_config["subJsonURI"], "https://kolbe1.ir/custom-json/")
 
     def test_failed_check_restores_database_site_and_preserves_custom_files(self):
         original_site = self.site.read_bytes()
@@ -398,9 +412,25 @@ class RestoreTests(unittest.TestCase):
         self.assertTrue(backups[0].is_file())
         run.assert_called_with("systemctl", "reload", "nginx")
 
-    def test_foreign_domain_and_reserved_paths_are_rejected(self):
-        with self.assertRaises(restore.RestoreError):
-            restore.public_path({"subURI": "https://old.example/sub/"}, "subURI", "/sub/", "example.org")
+    def test_https_url_validation_rejects_unsafe_urls_but_accepts_foreign_domains(self):
+        self.assertEqual(
+            restore.public_path(
+                {"subURI": "https://kolbe1.ir:443/sub/"}, "subURI", "/sub/"
+            ),
+            "/sub/",
+        )
+        invalid_urls = (
+            "http://kolbe1.ir/sub/",
+            "https://kolbe1.ir:8443/sub/",
+            "https://user:pass@kolbe1.ir/sub/",
+            "https://kolbe1.ir/sub/?token=leak",
+            "https://kolbe1.ir/sub/#fragment",
+            "https://kolbe1.ir:invalid/sub/",
+            "https://bad host/sub/",
+        )
+        for value in invalid_urls:
+            with self.subTest(value=value), self.assertRaises(restore.RestoreError):
+                restore.public_path({"subURI": value}, "subURI", "/sub/")
         with self.assertRaises(restore.RestoreError):
             restore.render_subscriptions([("subURI", "/12345/xhttp/", "/sub/")], "/panel/", 2095)
 
