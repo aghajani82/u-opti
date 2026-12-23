@@ -5,6 +5,7 @@ import argparse
 import contextlib
 import fcntl
 import json
+import ipaddress
 import os
 from pathlib import Path
 import re
@@ -51,26 +52,67 @@ def route_path(value):
     return value
 
 
-def public_path(config, key, fallback, domain):
+def public_path(config, key, fallback):
+    """Keep a saved HTTPS subscription path while remapping its hostname.
+
+    SQLite exports can come from another server. The source hostname is never
+    used for routing after restore: only a valid HTTPS URL on the standard
+    HTTPS port is accepted, and its safe path is published on the destination
+    instance's domain.
+    """
     value = config.get(key) or ""
     if not value:
         return route_path(fallback)
-    url = urlsplit(value)
-    if url.scheme != "https" or url.netloc.lower() not in {domain, f"{domain}:443"} or url.query or url.fragment:
-        raise RestoreError("Backup subscription URLs must use HTTPS on the destination domain and port 443.")
+    try:
+        url = urlsplit(value)
+        port = url.port
+    except ValueError as exc:
+        raise RestoreError("Backup subscription URLs must be valid HTTPS URLs on port 443.") from exc
+
+    hostname = (url.hostname or "").lower()
+    hostname_no_dot = hostname.rstrip(".")
+    try:
+        ipaddress.ip_address(hostname_no_dot)
+        valid_host = True
+    except ValueError:
+        labels = hostname_no_dot.split(".")
+        valid_host = (
+            bool(hostname_no_dot)
+            and len(hostname_no_dot) <= 253
+            and all(
+                label
+                and len(label) <= 63
+                and re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?", label)
+                for label in labels
+            )
+        )
+
+    if (
+        url.scheme.lower() != "https"
+        or not valid_host
+        or url.username is not None
+        or url.password is not None
+        or port not in (None, 443)
+        or url.query
+        or url.fragment
+    ):
+        raise RestoreError(
+            "Backup subscription URLs must be absolute HTTPS URLs on port 443 "
+            "without credentials, query, or fragment."
+        )
     return route_path(url.path)
 
 
-def formats(config, domain):
+def formats(config):
     raw = route_path(config.get("subPath") or "/sub/")
     result = []
     if config.get("subEnable") != "false":
-        result.append(("subURI", public_path(config, "subURI", raw, domain), "/sub/"))
+        result.append(("subURI", public_path(config, "subURI", raw), "/sub/"))
     for kind in ("Clash", "Json"):
         prefix = "sub" + kind
         if config.get(prefix + "Enable") == "true":
             backend = route_path(config.get(prefix + "Path") or "/" + kind.lower() + "/")
-            result.append((prefix + "URI", public_path(config, prefix + "URI", backend, domain), backend))
+            result.append((prefix + "URI", public_path(config, prefix + "URI", backend), backend))
     return result
 
 
@@ -279,7 +321,7 @@ def restore_locked(instance, base, source, nginx=Path("/etc/nginx")):
     panel = route_path(imported.get("webBasePath"))
     if panel.split("/")[1].isdigit():
         raise RestoreError("The panel path overlaps the reserved XHTTP path space.")
-    routes = formats(imported, domain)
+    routes = formats(imported)
     ids = subscription_ids(source)
     site_text = render_site(site.read_text(), old_panel, panel, f"    include {subdir}/*.conf;")
     raw_alias, format_text = render_subscriptions(routes, panel, port)
@@ -300,7 +342,13 @@ def restore_locked(instance, base, source, nginx=Path("/etc/nginx")):
     with tempfile.TemporaryDirectory(dir=base, prefix=".restore-stage-") as work:
         staged = Path(work) / "import.db"
         stage_database(source, staged, host, routes, domain)
-        if input("Replace the destination database and restore its old HTTPS URLs? [y/N]: ").lower() != "y":
+        if routes:
+            print("Subscription URL migration (source hostname changes to the destination domain; HTTPS and saved paths are preserved):")
+            for key, _, _ in routes:
+                print(f"  {key}: https://{domain}/<saved-path>")
+        if input(
+            "Replace the destination database? Remap subscription hosts to this instance and preserve HTTPS paths? [y/N]: "
+        ).strip().lower() != "y":
             return
         backup_dir = Path(tempfile.mkdtemp(dir=base, prefix="pre-db-restore-"))
         config_files = (site, compat, subs, format_file, guard)
