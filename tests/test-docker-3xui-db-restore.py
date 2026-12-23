@@ -413,12 +413,16 @@ class RestoreTests(unittest.TestCase):
         run.assert_called_with("systemctl", "reload", "nginx")
 
     def test_https_url_validation_rejects_unsafe_urls_but_accepts_foreign_domains(self):
+        foreign_url = {"subURI": "https://kolbe1.ir:443/sub/"}
         self.assertEqual(
             restore.public_path(
-                {"subURI": "https://kolbe1.ir:443/sub/"}, "subURI", "/sub/"
+                foreign_url, "subURI", "/sub/", "example.org",
+                allow_foreign_domain=True,
             ),
             "/sub/",
         )
+        with self.assertRaises(restore.RestoreError):
+            restore.public_path(foreign_url, "subURI", "/sub/", "example.org")
         invalid_urls = (
             "http://kolbe1.ir/sub/",
             "https://kolbe1.ir:8443/sub/",
@@ -430,7 +434,7 @@ class RestoreTests(unittest.TestCase):
         )
         for value in invalid_urls:
             with self.subTest(value=value), self.assertRaises(restore.RestoreError):
-                restore.public_path({"subURI": value}, "subURI", "/sub/")
+                restore.public_path({"subURI": value}, "subURI", "/sub/", "example.org", allow_foreign_domain=True)
         with self.assertRaises(restore.RestoreError):
             restore.render_subscriptions([("subURI", "/12345/xhttp/", "/sub/")], "/panel/", 2095)
 
