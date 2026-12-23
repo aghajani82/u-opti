@@ -540,7 +540,7 @@ def sync_subscription_formats(base, nginx=Path("/etc/nginx"), *, clash_path=None
             or config.get("subCertFile") or config.get("subKeyFile")):
         raise RestoreError("The subscription listener must use the managed loopback HTTP port.")
     panel = route_path(config.get("webBasePath"))
-    routes = formats(config, domain) if config.get("subEnable") != "false" else []
+    routes = formats(config) if config.get("subEnable") != "false" else []
     for key, public, backend in routes:
         if key == "subURI":
             continue
