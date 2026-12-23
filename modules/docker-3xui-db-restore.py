@@ -52,7 +52,7 @@ def route_path(value):
     return value
 
 
-def public_path(config, key, fallback):
+def public_path(config, key, fallback, domain, *, allow_foreign_domain=False):
     """Keep a saved HTTPS subscription path while remapping its hostname.
 
     SQLite exports can come from another server. The source hostname is never
@@ -100,19 +100,21 @@ def public_path(config, key, fallback):
             "Backup subscription URLs must be absolute HTTPS URLs on port 443 "
             "without credentials, query, or fragment."
         )
+    if not allow_foreign_domain and hostname_no_dot.lower() != domain.lower():
+        raise RestoreError("Subscription URLs must use the destination instance domain.")
     return route_path(url.path)
 
 
-def formats(config):
+def formats(config, domain, *, allow_foreign_domain=False):
     raw = route_path(config.get("subPath") or "/sub/")
     result = []
     if config.get("subEnable") != "false":
-        result.append(("subURI", public_path(config, "subURI", raw), "/sub/"))
+        result.append(("subURI", public_path(config, "subURI", raw, domain, allow_foreign_domain=allow_foreign_domain), "/sub/"))
     for kind in ("Clash", "Json"):
         prefix = "sub" + kind
         if config.get(prefix + "Enable") == "true":
             backend = route_path(config.get(prefix + "Path") or "/" + kind.lower() + "/")
-            result.append((prefix + "URI", public_path(config, prefix + "URI", backend), backend))
+            result.append((prefix + "URI", public_path(config, prefix + "URI", backend, domain, allow_foreign_domain=allow_foreign_domain), backend))
     return result
 
 
@@ -321,7 +323,7 @@ def restore_locked(instance, base, source, nginx=Path("/etc/nginx")):
     panel = route_path(imported.get("webBasePath"))
     if panel.split("/")[1].isdigit():
         raise RestoreError("The panel path overlaps the reserved XHTTP path space.")
-    routes = formats(imported)
+    routes = formats(imported, domain, allow_foreign_domain=True)
     ids = subscription_ids(source)
     site_text = render_site(site.read_text(), old_panel, panel, f"    include {subdir}/*.conf;")
     raw_alias, format_text = render_subscriptions(routes, panel, port)
@@ -540,7 +542,7 @@ def sync_subscription_formats(base, nginx=Path("/etc/nginx"), *, clash_path=None
             or config.get("subCertFile") or config.get("subKeyFile")):
         raise RestoreError("The subscription listener must use the managed loopback HTTP port.")
     panel = route_path(config.get("webBasePath"))
-    routes = formats(config) if config.get("subEnable") != "false" else []
+    routes = formats(config, domain) if config.get("subEnable") != "false" else []
     for key, public, backend in routes:
         if key == "subURI":
             continue
