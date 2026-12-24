@@ -130,6 +130,15 @@ ssh_tunnel_users_local6_cidrs() {
     } | sort -u
 }
 
+ssh_tunnel_users_render_ssh_control_reply_rules() {
+    local chain="$1" uid="$2" port
+    command -v sshd >/dev/null 2>&1 || return 0
+    while IFS= read -r port; do
+        [[ "$port" =~ ^[0-9]+$ ]] || continue
+        printf -- '-A %s -m owner --uid-owner %s -p tcp --sport %s -m conntrack --ctstate ESTABLISHED -j ACCEPT\n' "$chain" "$uid" "$port"
+    done < <(sshd -T 2>/dev/null | awk '$1 == "port" {print $2}')
+}
+
 ssh_tunnel_users_render_ufw4_block() {
     local file uid state dns cidr found=0 rest
     for file in "$SSH_TUNNEL_USERS_DIR"/*.state; do
@@ -156,6 +165,7 @@ ssh_tunnel_users_render_ufw4_block() {
                 printf -- '-A ufw-before-output -m owner --uid-owner %s -p tcp -d %s/32 --dport 53 -j ACCEPT\n' "$uid" "$dns"
             done < "$SSH_TUNNEL_RESOLV_CONF"
         fi
+        ssh_tunnel_users_render_ssh_control_reply_rules ufw-before-output "$uid"
         while IFS= read -r cidr; do
             [ -n "$cidr" ] || continue
             printf -- '-A ufw-before-output -m owner --uid-owner %s -d %s -j DROP\n' "$uid" "$cidr"
@@ -206,6 +216,7 @@ ssh_tunnel_users_render_ufw6_block() {
                 printf -- '-A ufw6-before-output -m owner --uid-owner %s -p tcp -d %s --dport 53 -j ACCEPT\n' "$uid" "$dns"
             done < "$SSH_TUNNEL_RESOLV_CONF"
         fi
+        ssh_tunnel_users_render_ssh_control_reply_rules ufw6-before-output "$uid"
         while IFS= read -r cidr; do
             [ -n "$cidr" ] || continue
             printf -- '-A ufw6-before-output -m owner --uid-owner %s -d %s -j DROP\n' "$uid" "$cidr"
