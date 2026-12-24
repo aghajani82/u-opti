@@ -41,8 +41,8 @@ class TunnelOnlyUserTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             registry = Path(temp) / "users"
             registry.write_text(
-                "tunnel_a|1001|created|/usr/sbin/nologin\\n"
-                "tunnel_b|1002|created|/usr/sbin/nologin\\n",
+                "tunnel_a|1001|created|/usr/sbin/nologin\n"
+                "tunnel_b|1002|created|/usr/sbin/nologin\n",
                 encoding="utf-8",
             )
             result = run_bash(
