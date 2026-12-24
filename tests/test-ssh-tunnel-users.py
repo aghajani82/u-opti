@@ -51,7 +51,7 @@ class SSHTunnelUsersTests(unittest.TestCase):
         self.assertIn("AllowAgentForwarding no", output)
         self.assertIn("AllowStreamLocalForwarding no", output)
         self.assertIn("PermitTunnel no", output)
-        self.assertTrue(output.rstrip().endswith("Match all"))
+        self.assertIn("\nMatch all\n# END U-OPTI MANAGED SSH TUNNEL USERS", output)
         self.assertNotIn("ForceCommand", output)
 
     def test_ufw_owner_rules_allow_resolver_then_block_private_and_local_routes(self) -> None:
@@ -71,6 +71,7 @@ class SSHTunnelUsersTests(unittest.TestCase):
                 '  "-4 route show table main proto kernel scope link") echo "172.17.0.0/16 dev docker0 proto kernel scope link src 172.17.0.1" ;;\n'
                 '  "-6 route show table local") echo "local 2a01:4f8:1c1b:12ec::1 dev eth0 proto kernel metric 0" ;;\n'
                 '  "-6 route show table main proto kernel scope link") echo "2a01:4f8:1c1b:12ec::/64 dev eth0 proto kernel metric 256" ;;\n'
+                '  "-T") echo "port 5055" ;;\n'
                 "esac\n"
             )
             ip_stub.chmod(0o755)
@@ -92,7 +93,7 @@ class SSHTunnelUsersTests(unittest.TestCase):
         ipv6 = output.split("IPV6\n", 1)[1]
         dns_rule = "-m owner --uid-owner 1000 -p udp -d 127.0.0.53/32 --dport 53 -j ACCEPT"
         loopback_drop = "-m owner --uid-owner 1000 -d 127.0.0.0/8 -j DROP"
-        self.assertIn(dns_rule, ipv4)
+        self.assertIn("--sport 5055 -m conntrack --ctstate ESTABLISHED -j ACCEPT", ipv4)\n        self.assertIn("--sport 5055 -m conntrack --ctstate ESTABLISHED -j ACCEPT", ipv6)\n        self.assertIn(dns_rule, ipv4)
         self.assertIn(loopback_drop, ipv4)
         self.assertLess(ipv4.index(dns_rule), ipv4.index(loopback_drop))
         self.assertIn("-d 10.0.0.0/8 -j DROP", ipv4)
