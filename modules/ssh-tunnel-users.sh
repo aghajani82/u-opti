@@ -393,8 +393,24 @@ ssh_tunnel_users_ufw_preflight() {
 }
 
 ssh_tunnel_users_backup_create() {
-    local username="$1" old_shell="$2" backup
-    install -d -o root -g root -m 0700 "$SSH_TUNNEL_BACKUP_DIR" || return 1
+    local username="$1" old_shell="$2" backup dir
+    for dir in /etc/u-opti /etc/u-opti/ssh "$SSH_TUNNEL_BACKUP_DIR"; do
+        if [ -L "$dir" ]; then
+            echo "HOLD: Refusing symlink directory: $dir" >&2
+            return 1
+        fi
+        if [ -e "$dir" ] && {
+            [ ! -d "$dir" ] ||
+            [ "$(stat -c %u "$dir" 2>/dev/null)" != "0" ] ||
+            [ "$(stat -c %a "$dir" 2>/dev/null)" != "700" ] &&
+                [ "$dir" = "$SSH_TUNNEL_BACKUP_DIR" ];
+        }; then
+            echo "HOLD: Backup/state directory must be a root-owned directory: $dir" >&2
+            return 1
+        fi
+    done
+    install -d -o root -g root -m 0700 /etc/u-opti /etc/u-opti/ssh "$SSH_TUNNEL_BACKUP_DIR" || return 1
+    chmod 0700 "$SSH_TUNNEL_BACKUP_DIR" || return 1
     backup="$(mktemp -d "$SSH_TUNNEL_BACKUP_DIR/backup.XXXXXXXX")" || return 1
     chmod 0700 "$backup" || return 1
     cp -a "$SSH_TUNNEL_UFW4_FILE" "$backup/before.rules" &&
