@@ -38,10 +38,17 @@ class TunnelOnlyUserTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
 
     def test_ssh_policy_is_password_only_and_forwarding_only(self) -> None:
-        result = run_bash(
-            'source "$1"; ssh_tunnel_render_sshd "$2" "$3"',
-            str(MODULE), "tunnel_a", "tunnel_b",
-        )
+        with tempfile.TemporaryDirectory() as temp:
+            registry = Path(temp) / "users"
+            registry.write_text(
+                "tunnel_a|1001|created|/usr/sbin/nologin\\n"
+                "tunnel_b|1002|created|/usr/sbin/nologin\\n",
+                encoding="utf-8",
+            )
+            result = run_bash(
+                'source "$1"; ssh_tunnel_render_sshd "$2"',
+                str(MODULE), str(registry),
+            )
         text = result.stdout
         self.assertIn("Match User tunnel_a,tunnel_b", text)
         self.assertIn("PasswordAuthentication yes", text)
