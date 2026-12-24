@@ -31,13 +31,18 @@ ssh_tunnel_nologin() {
 }
 
 ssh_tunnel_check_groups() {
-    local username="$1" group groups sudo_result
+    local username="$1" group groups primary_group sudo_result
     local denied=" sudo wheel admin docker lxd lxc incus-admin disk adm systemd-journal libvirt kvm root shadow "
     groups="$(id -nG "$username" 2>/dev/null)" || return 1
+    primary_group="$(id -gn "$username" 2>/dev/null)" || return 1
     for group in $groups; do
         case "$denied" in
             *" $group "*) echo "HOLD: $username belongs to privileged group '$group'."; return 1 ;;
         esac
+        if [ "$group" != "$primary_group" ] && [ "$group" != users ]; then
+            echo "HOLD: $username has unexpected supplementary group '$group'."
+            return 1
+        fi
     done
     command -v sudo >/dev/null 2>&1 || { echo "HOLD: sudo is unavailable; cannot verify sudoers."; return 1; }
     sudo_result="$(sudo -n -l -U "$username" 2>&1 || true)"
@@ -81,6 +86,14 @@ ssh_tunnel_validate_system() {
         echo "HOLD: SSH tunnel drop-in is a symlink."
         return 1
     fi
+    if [ -e "$SSH_TUNNEL_DIR" ] && { [ -L "$SSH_TUNNEL_DIR" ] || [ ! -d "$SSH_TUNNEL_DIR" ]; }; then
+        echo "HOLD: SSH tunnel state directory is not a real directory."
+        return 1
+    fi
+    if [ -e "$SSH_TUNNEL_BACKUPS" ] && { [ -L "$SSH_TUNNEL_BACKUPS" ] || [ ! -d "$SSH_TUNNEL_BACKUPS" ]; }; then
+        echo "HOLD: SSH tunnel backup directory is not a real directory."
+        return 1
+    fi
     if [ -e "$SSH_TUNNEL_REGISTRY" ] && [ -L "$SSH_TUNNEL_REGISTRY" ]; then
         echo "HOLD: SSH tunnel registry is a symlink."
         return 1
@@ -95,9 +108,13 @@ ssh_tunnel_validate_system() {
 ssh_tunnel_validate_registry() {
     local username uid origin shell_path current_uid
     if [ ! -e "$SSH_TUNNEL_REGISTRY" ]; then
-        if grep -Fq "$SSH_TUNNEL_SSH_BEGIN" "$SSH_TUNNEL_DROPIN" 2>/dev/null ||
+        if [ -e "$SSH_TUNNEL_DROPIN" ] ||
+           grep -Fq "$SSH_TUNNEL_SSH_BEGIN" "$SSH_TUNNEL_DROPIN" 2>/dev/null ||
+           grep -Fq "$SSH_TUNNEL_SSH_END" "$SSH_TUNNEL_DROPIN" 2>/dev/null ||
            grep -Fq "$SSH_TUNNEL_UFW4_BEGIN" "$SSH_TUNNEL_UFW4" 2>/dev/null ||
-           grep -Fq "$SSH_TUNNEL_UFW6_BEGIN" "$SSH_TUNNEL_UFW6" 2>/dev/null; then
+           grep -Fq "$SSH_TUNNEL_UFW4_END" "$SSH_TUNNEL_UFW4" 2>/dev/null ||
+           grep -Fq "$SSH_TUNNEL_UFW6_BEGIN" "$SSH_TUNNEL_UFW6" 2>/dev/null ||
+           grep -Fq "$SSH_TUNNEL_UFW6_END" "$SSH_TUNNEL_UFW6" 2>/dev/null; then
             echo "HOLD: U-OPTI tunnel policy exists but its registry is missing."
             return 1
         fi
@@ -105,6 +122,14 @@ ssh_tunnel_validate_registry() {
     fi
     [ -f "$SSH_TUNNEL_REGISTRY" ] && [ ! -L "$SSH_TUNNEL_REGISTRY" ] || {
         echo "HOLD: SSH tunnel registry is not a regular file."
+        return 1
+    }
+    [ "$(stat -c '%u:%a' "$SSH_TUNNEL_REGISTRY" 2>/dev/null)" = "0:600" ] || {
+        echo "HOLD: SSH tunnel registry must be root-owned mode 0600."
+        return 1
+    }
+    awk -F'|' 'NF != 4 || seen_name[$1]++ || seen_uid[$2]++ { bad=1 } END { exit bad }' "$SSH_TUNNEL_REGISTRY" || {
+        echo "HOLD: SSH tunnel registry contains malformed or duplicate entries."
         return 1
     }
     while IFS='|' read -r username uid origin shell_path; do
@@ -120,6 +145,8 @@ ssh_tunnel_validate_registry() {
         }
     done < "$SSH_TUNNEL_REGISTRY"
     if [ -s "$SSH_TUNNEL_REGISTRY" ]; then
+        [ -f "$SSH_TUNNEL_DROPIN" ] && [ ! -L "$SSH_TUNNEL_DROPIN" ] &&
+        [ "$(stat -c '%u:%a' "$SSH_TUNNEL_DROPIN" 2>/dev/null)" = "0:644" ] &&
         [ "$(grep -Fxc "$SSH_TUNNEL_SSH_BEGIN" "$SSH_TUNNEL_DROPIN" 2>/dev/null || true)" = 1 ] &&
         [ "$(grep -Fxc "$SSH_TUNNEL_SSH_END" "$SSH_TUNNEL_DROPIN" 2>/dev/null || true)" = 1 ] &&
         [ "$(grep -Fxc "$SSH_TUNNEL_UFW4_BEGIN" "$SSH_TUNNEL_UFW4" 2>/dev/null || true)" = 1 ] &&
@@ -336,8 +363,14 @@ ssh_tunnel_apply_policy() {
     local username="$1" uid="$2" origin="$3" original_shell="$4" created="$5"
     local backup temp root_before shell_to_set dns_file state_file ssh_file rules4 rules6 candidate4 candidate6
     local ufw_changed=false ssh_changed=false
+    umask 077
     mkdir -p "$SSH_TUNNEL_BACKUPS" || return 1
     chmod 0700 "$SSH_TUNNEL_DIR" "$SSH_TUNNEL_BACKUPS" || return 1
+    [ "$(stat -c '%u:%a' "$SSH_TUNNEL_DIR" 2>/dev/null)" = "0:700" ] &&
+    [ "$(stat -c '%u:%a' "$SSH_TUNNEL_BACKUPS" 2>/dev/null)" = "0:700" ] || {
+        echo "HOLD: SSH tunnel state directories must be root-owned mode 0700."
+        return 1
+    }
     backup="$(mktemp -d "$SSH_TUNNEL_BACKUPS/pre-add.XXXXXXXX")" || return 1
     chmod 0700 "$backup" || return 1
     ssh_tunnel_backup_file "$SSH_TUNNEL_DROPIN" "$backup/sshd-dropin" "$backup/.sshd-dropin-missing" || return 1
