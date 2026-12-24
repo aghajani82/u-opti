@@ -248,6 +248,13 @@ jobs:
           python3 -m py_compile tests/test-uopti-cli-entrypoint.py
           python3 -B tests/test-uopti-cli-entrypoint.py -v
 
+      - name: Test SSH tunnel-only user policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m py_compile tests/test-ssh-tunnel-users.py
+          python3 -B tests/test-ssh-tunnel-users.py -v
+
       - name: Verify Sanaei Docker installs pull only the owner's fork (read-only)
         shell: bash
         run: |

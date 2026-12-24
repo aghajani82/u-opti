@@ -69,6 +69,7 @@ MODULES=(
     "storage.sh"
     "ssh.sh"
     "ssh-access.sh"
+    "ssh-tunnel-users.sh"
     "firewall.sh"
     "fail2ban.sh"
     "xui-pro.sh"

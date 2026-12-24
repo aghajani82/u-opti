@@ -338,7 +338,7 @@ class UpdaterFileListTests(unittest.TestCase):
             script = (
                 'set -e\\n'.replace('\\n', '\n')
                 + 'BACKUP_FILES=(system.sh smite-profile-first.py smite-profile-first-menu.sh '
-                'smite-tunnel-wizard.sh smite-tunnel-control-center.sh)\\n'.replace('\\n', '\n')
+                'smite-tunnel-wizard.sh smite-tunnel-control-center.sh ssh-tunnel-users.sh)\\n'.replace('\\n', '\n')
                 + 'BACKUP_OK=true\\n'.replace('\\n', '\n')
                 + body + 'printf "BACKUP_OK=%s\\n" "$BACKUP_OK"\\n'.replace('\\n', '\n')
             )
@@ -349,7 +349,7 @@ class UpdaterFileListTests(unittest.TestCase):
             self.assertIn("BACKUP_OK=true", result.stdout)
             self.assertEqual((backup / "system.sh").read_text(), "unchanged core")
             for name in ("smite-profile-first.py", "smite-profile-first-menu.sh",
-                         "smite-tunnel-wizard.sh", "smite-tunnel-control-center.sh"):
+                         "smite-tunnel-wizard.sh", "smite-tunnel-control-center.sh", "ssh-tunnel-users.sh"):
                 self.assertTrue((backup / ("." + name + "-was-missing")).is_file())
             (mods / "system.sh").unlink()
             result = subprocess.run(["bash", "-c", script], env=env,
