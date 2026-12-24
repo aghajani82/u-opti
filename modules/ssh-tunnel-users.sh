@@ -85,7 +85,6 @@ ssh_tunnel_users_render_sshd_config() {
     AllowStreamLocalForwarding no
     PermitTunnel no
     PermitUserRC no
-    PermitUserEnvironment no
 EOF
         else
             cat <<'EOF'
@@ -104,7 +103,6 @@ EOF
     AllowStreamLocalForwarding no
     PermitTunnel no
     PermitUserRC no
-    PermitUserEnvironment no
 EOF
         fi
     done
@@ -331,8 +329,7 @@ ssh_tunnel_users_verify_effective() {
                 "allowagentforwarding=no" \
                 "allowstreamlocalforwarding=no" \
                 "permittunnel=no" \
-                "permituserrc=no" \
-                "permituserenvironment=no"; do
+                "permituserrc=no"; do
                 expected="${key#*=}"
                 key="${key%%=*}"
                 actual="$(ssh_tunnel_users_effective_value "$username" "$context" "$key")"
