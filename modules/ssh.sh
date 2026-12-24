@@ -993,11 +993,12 @@ show_ssh_menu() {
         echo "1) SSH Status"
         echo "2) Change SSH Port"
         echo "3) SSH Access Management"
+        echo "4) SSH Tunnel-Only User Management"
         echo
         echo "0) Back"
         echo
 
-        read -rp "Please enter your selection [0-3]: " SSH_CHOICE
+        read -rp "Please enter your selection [0-4]: " SSH_CHOICE
 
         case "$SSH_CHOICE" in
             1)
@@ -1008,6 +1009,9 @@ show_ssh_menu() {
                 ;;
             3)
                 show_ssh_access_menu
+                ;;
+            4)
+                ssh_tunnel_users_menu
                 ;;
             0)
                 return
