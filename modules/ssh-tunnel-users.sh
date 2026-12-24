@@ -150,19 +150,19 @@ ssh_tunnel_users_render_ufw4_block() {
         [ -f "$file" ] || continue
         IFS=' ' read -r uid state < "$file"
         [[ "$uid" =~ ^[0-9]+$ ]] || return 1
-        # Allow DNS to the local resolver before dropping loopback.
-        for dns in 127.0.0.53 127.0.0.54; do
+        # Allow each unique IPv4 DNS server once, including local resolver stubs.
+        while IFS= read -r dns; do
+            [[ "$dns" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
             printf -- '-A ufw-before-output -m owner --uid-owner %s -p udp -d %s/32 --dport 53 -j ACCEPT\n' "$uid" "$dns"
             printf -- '-A ufw-before-output -m owner --uid-owner %s -p tcp -d %s/32 --dport 53 -j ACCEPT\n' "$uid" "$dns"
-        done
-        if [ -r "$SSH_TUNNEL_RESOLV_CONF" ]; then
-            while read -r keyword dns rest; do
-                [ "$keyword" = "nameserver" ] || continue
-                [[ "$dns" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
-                printf -- '-A ufw-before-output -m owner --uid-owner %s -p udp -d %s/32 --dport 53 -j ACCEPT\n' "$uid" "$dns"
-                printf -- '-A ufw-before-output -m owner --uid-owner %s -p tcp -d %s/32 --dport 53 -j ACCEPT\n' "$uid" "$dns"
-            done < "$SSH_TUNNEL_RESOLV_CONF"
-        fi
+        done < <(
+            {
+                printf '%s\n' 127.0.0.53 127.0.0.54
+                if [ -r "$SSH_TUNNEL_RESOLV_CONF" ]; then
+                    awk '$1 == "nameserver" && $2 ~ /^[0-9.]+$/ { print $2 }' "$SSH_TUNNEL_RESOLV_CONF"
+                fi
+            } | awk 'NF && !seen[$0]++'
+        )
         ssh_tunnel_users_render_ssh_control_reply_rules ufw-before-output "$uid"
         while IFS= read -r cidr; do
             [ -n "$cidr" ] || continue
@@ -207,12 +207,14 @@ ssh_tunnel_users_render_ufw6_block() {
         IFS=' ' read -r uid state < "$file"
         [[ "$uid" =~ ^[0-9]+$ ]] || return 1
         if [ -r "$SSH_TUNNEL_RESOLV_CONF" ]; then
-            while read -r keyword dns rest; do
-                [ "$keyword" = "nameserver" ] || continue
+            while IFS= read -r dns; do
                 [[ "$dns" == *:* ]] || continue
                 printf -- '-A ufw6-before-output -m owner --uid-owner %s -p udp -d %s --dport 53 -j ACCEPT\n' "$uid" "$dns"
                 printf -- '-A ufw6-before-output -m owner --uid-owner %s -p tcp -d %s --dport 53 -j ACCEPT\n' "$uid" "$dns"
-            done < "$SSH_TUNNEL_RESOLV_CONF"
+            done < <(
+                awk '$1 == "nameserver" && $2 ~ /:/ { print $2 }' "$SSH_TUNNEL_RESOLV_CONF" |
+                    awk 'NF && !seen[$0]++'
+            )
         fi
         ssh_tunnel_users_render_ssh_control_reply_rules ufw6-before-output "$uid"
         while IFS= read -r cidr; do
