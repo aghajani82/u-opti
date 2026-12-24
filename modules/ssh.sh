@@ -993,11 +993,12 @@ show_ssh_menu() {
         echo "1) SSH Status"
         echo "2) Change SSH Port"
         echo "3) SSH Access Management"
+        echo "4) SSH Tunnel User Management"
         echo
         echo "0) Back"
         echo
 
-        read -rp "Please enter your selection [0-3]: " SSH_CHOICE
+        read -rp "Please enter your selection [0-4]: " SSH_CHOICE
 
         case "$SSH_CHOICE" in
             1)
@@ -1008,6 +1009,14 @@ show_ssh_menu() {
                 ;;
             3)
                 show_ssh_access_menu
+                ;;
+            4)
+                if declare -F ssh_tunnel_users_menu >/dev/null 2>&1; then
+                    ssh_tunnel_users_menu
+                else
+                    echo "SSH tunnel-user module is unavailable. Run Update U-OPTI."
+                    read -rp "Press Enter to return..."
+                fi
                 ;;
             0)
                 return

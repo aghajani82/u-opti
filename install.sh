@@ -69,6 +69,7 @@ MODULES=(
     "storage.sh"
     "ssh.sh"
     "ssh-access.sh"
+    "ssh-tunnel-users.sh"
     "firewall.sh"
     "fail2ban.sh"
     "xui-pro.sh"
@@ -622,6 +623,7 @@ for MODULE in "${MODULES[@]}"; do
         storage.sh) LABEL="Storage Management" ;;
         ssh.sh) LABEL="SSH Management" ;;
         ssh-access.sh) LABEL="SSH Access Management" ;;
+        ssh-tunnel-users.sh) LABEL="SSH Tunnel-Only User Management" ;;
         firewall.sh) LABEL="Firewall Management" ;;
         fail2ban.sh) LABEL="Fail2Ban Management" ;;
         xui-pro.sh) LABEL="X-UI PRO Management" ;;
@@ -708,7 +710,8 @@ if ! grep -q 'echo "6) Hostname Management"' "$TEMP_DIR/u-opti" || \
    ! grep -q 'show_smite_private_network_menu()' "$TEMP_DIR/smite-private-network.sh" || \
    ! grep -q 'show_smite_easytier_menu()' "$TEMP_DIR/smite-easytier.sh" || \
    ! grep -q 'docker_3xui_multi_certificate_menu()' "$TEMP_DIR/docker-3xui-certificate-multi.sh" || \
-   ! grep -q 'show_smite_menu()' "$TEMP_DIR/smite.sh"; then
+   ! grep -q 'show_smite_menu()' "$TEMP_DIR/smite.sh" || \
+   ! grep -q 'ssh_tunnel_users_menu()' "$TEMP_DIR/ssh-tunnel-users.sh"; then
     echo
     echo "ERROR: Downloaded U-OPTI files failed feature verification."
     echo "The downloaded files are inconsistent or stale."
