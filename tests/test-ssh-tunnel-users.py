@@ -53,6 +53,42 @@ class SSHTunnelUsersTests(unittest.TestCase):
         self.assertIn("PermitTunnel no", output)
         self.assertIn("\nMatch all\n# END U-OPTI MANAGED SSH TUNNEL USERS", output)
         self.assertNotIn("ForceCommand", output)
+        self.assertNotIn("PermitUserEnvironment", output)
+
+        # Only OpenSSH directives permitted in a Match block may be emitted.
+        allowed_match_directives = {
+            "PasswordAuthentication",
+            "PubkeyAuthentication",
+            "KbdInteractiveAuthentication",
+            "GSSAPIAuthentication",
+            "HostbasedAuthentication",
+            "PermitEmptyPasswords",
+            "AllowTcpForwarding",
+            "PermitOpen",
+            "GatewayPorts",
+            "MaxSessions",
+            "PermitTTY",
+            "X11Forwarding",
+            "AllowAgentForwarding",
+            "AllowStreamLocalForwarding",
+            "PermitTunnel",
+            "PermitUserRC",
+        }
+        in_user_match = False
+        emitted_match_directives = set()
+        for line in output.splitlines():
+            stripped = line.strip()
+            if stripped.lower().startswith("match "):
+                in_user_match = stripped.lower() != "match all"
+            elif in_user_match and stripped and not stripped.startswith("#"):
+                emitted_match_directives.add(stripped.split()[0])
+        self.assertTrue(emitted_match_directives)
+        self.assertLessEqual(
+            emitted_match_directives,
+            allowed_match_directives,
+            f"Unsupported directive in Match block: "
+            f"{emitted_match_directives - allowed_match_directives}",
+        )
 
     def test_ufw_owner_rules_allow_resolver_then_block_private_and_local_routes(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
