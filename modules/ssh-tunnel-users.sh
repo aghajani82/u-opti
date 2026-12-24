@@ -409,7 +409,9 @@ ssh_tunnel_users_backup_create() {
             return 1
         fi
     done
-    install -d -o root -g root -m 0700 /etc/u-opti /etc/u-opti/ssh "$SSH_TUNNEL_BACKUP_DIR" || return 1
+    [ -d /etc/u-opti ] || install -d -o root -g root -m 0755 /etc/u-opti || return 1
+    [ -d /etc/u-opti/ssh ] || install -d -o root -g root -m 0700 /etc/u-opti/ssh || return 1
+    [ -d "$SSH_TUNNEL_BACKUP_DIR" ] || install -d -o root -g root -m 0700 "$SSH_TUNNEL_BACKUP_DIR" || return 1
     chmod 0700 "$SSH_TUNNEL_BACKUP_DIR" || return 1
     backup="$(mktemp -d "$SSH_TUNNEL_BACKUP_DIR/backup.XXXXXXXX")" || return 1
     chmod 0700 "$backup" || return 1
