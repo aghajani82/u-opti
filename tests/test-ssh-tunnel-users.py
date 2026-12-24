@@ -75,6 +75,12 @@ class SSHTunnelUsersTests(unittest.TestCase):
                 "esac\n"
             )
             ip_stub.chmod(0o755)
+            sshd_stub = bin_dir / "sshd"
+            sshd_stub.write_text(
+                "#!/bin/sh\\n"
+                'if [ "$1" = "-T" ]; then echo "port 5055"; fi\\n'
+            )
+            sshd_stub.chmod(0o755)
             resolver = root / "resolv.conf"
             resolver.write_text("nameserver 127.0.0.53\n")
 
