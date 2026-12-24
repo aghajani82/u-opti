@@ -93,7 +93,9 @@ class SSHTunnelUsersTests(unittest.TestCase):
         ipv6 = output.split("IPV6\n", 1)[1]
         dns_rule = "-m owner --uid-owner 1000 -p udp -d 127.0.0.53/32 --dport 53 -j ACCEPT"
         loopback_drop = "-m owner --uid-owner 1000 -d 127.0.0.0/8 -j DROP"
-        self.assertIn("--sport 5055 -m conntrack --ctstate ESTABLISHED -j ACCEPT", ipv4)\n        self.assertIn("--sport 5055 -m conntrack --ctstate ESTABLISHED -j ACCEPT", ipv6)\n        self.assertIn(dns_rule, ipv4)
+        self.assertIn("--sport 5055 -m conntrack --ctstate ESTABLISHED -j ACCEPT", ipv4)
+        self.assertIn("--sport 5055 -m conntrack --ctstate ESTABLISHED -j ACCEPT", ipv6)
+        self.assertIn(dns_rule, ipv4)
         self.assertIn(loopback_drop, ipv4)
         self.assertLess(ipv4.index(dns_rule), ipv4.index(loopback_drop))
         self.assertIn("-d 10.0.0.0/8 -j DROP", ipv4)
