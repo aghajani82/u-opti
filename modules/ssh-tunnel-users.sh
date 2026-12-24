@@ -5,7 +5,7 @@
 
 if [ -z "$UOPTI_SSH_DIR" ]; then UOPTI_SSH_DIR="/etc/u-opti/ssh"; fi
 SSH_TUNNEL_USERS_DIR="/etc/u-opti/ssh/tunnel-users"
-SSH_TUNNEL_SSHD_FILE="/etc/ssh/sshd_config.d/99-uopti-ssh-tunnel-users.conf"
+SSH_TUNNEL_SSHD_FILE="/etc/ssh/sshd_config.d/01-uopti-ssh-tunnel-users.conf"
 SSH_TUNNEL_UFW4_FILE="/etc/ufw/before.rules"
 SSH_TUNNEL_UFW6_FILE="/etc/ufw/before6.rules"
 SSH_TUNNEL_BACKUP_DIR="/etc/u-opti/ssh/tunnel-user-backups"
