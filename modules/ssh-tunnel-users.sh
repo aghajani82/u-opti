@@ -86,11 +86,23 @@ ssh_tunnel_validate_system() {
         return 1
     fi
     sshd -t || { echo "HOLD: Current SSH configuration is invalid."; return 1; }
+    systemctl is-active --quiet ssh.service || {
+        echo "HOLD: OpenSSH service is not active."
+        return 1
+    }
 }
 
 ssh_tunnel_validate_registry() {
     local username uid origin shell_path current_uid
-    [ -e "$SSH_TUNNEL_REGISTRY" ] || return 0
+    if [ ! -e "$SSH_TUNNEL_REGISTRY" ]; then
+        if grep -Fq "$SSH_TUNNEL_SSH_BEGIN" "$SSH_TUNNEL_DROPIN" 2>/dev/null ||
+           grep -Fq "$SSH_TUNNEL_UFW4_BEGIN" "$SSH_TUNNEL_UFW4" 2>/dev/null ||
+           grep -Fq "$SSH_TUNNEL_UFW6_BEGIN" "$SSH_TUNNEL_UFW6" 2>/dev/null; then
+            echo "HOLD: U-OPTI tunnel policy exists but its registry is missing."
+            return 1
+        fi
+        return 0
+    fi
     [ -f "$SSH_TUNNEL_REGISTRY" ] && [ ! -L "$SSH_TUNNEL_REGISTRY" ] || {
         echo "HOLD: SSH tunnel registry is not a regular file."
         return 1
@@ -107,6 +119,17 @@ ssh_tunnel_validate_registry() {
             return 1
         }
     done < "$SSH_TUNNEL_REGISTRY"
+    if [ -s "$SSH_TUNNEL_REGISTRY" ]; then
+        [ "$(grep -Fxc "$SSH_TUNNEL_SSH_BEGIN" "$SSH_TUNNEL_DROPIN" 2>/dev/null || true)" = 1 ] &&
+        [ "$(grep -Fxc "$SSH_TUNNEL_SSH_END" "$SSH_TUNNEL_DROPIN" 2>/dev/null || true)" = 1 ] &&
+        [ "$(grep -Fxc "$SSH_TUNNEL_UFW4_BEGIN" "$SSH_TUNNEL_UFW4" 2>/dev/null || true)" = 1 ] &&
+        [ "$(grep -Fxc "$SSH_TUNNEL_UFW4_END" "$SSH_TUNNEL_UFW4" 2>/dev/null || true)" = 1 ] &&
+        [ "$(grep -Fxc "$SSH_TUNNEL_UFW6_BEGIN" "$SSH_TUNNEL_UFW6" 2>/dev/null || true)" = 1 ] &&
+        [ "$(grep -Fxc "$SSH_TUNNEL_UFW6_END" "$SSH_TUNNEL_UFW6" 2>/dev/null || true)" = 1 ] || {
+            echo "HOLD: Registered tunnel users have missing or malformed managed policy blocks."
+            return 1
+        }
+    fi
 }
 
 ssh_tunnel_collect_dns() {
@@ -174,7 +197,7 @@ ssh_tunnel_render_ufw() {
     local family="$1" registry="$2" dns_file="$3"
     local username uid origin shell_path resolver resolver_family resolver_ip cidr
     local ipv4_ranges="0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.0.2.0/24 192.168.0.0/16 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 224.0.0.0/4 240.0.0.0/4 255.255.255.255/32"
-    local ipv6_ranges="::/128 ::1/128 fc00::/7 fe80::/10 fec0::/10 ff00::/8 2001:db8::/32 ::ffff:0:0/96"
+    local ipv6_ranges="::/128 ::1/128 fc00::/7 fe80::/10 fec0::/10 ff00::/8 2001:db8::/32 64:ff9b::/96 ::ffff:0:0/96"
     [ "$family" = 4 ] || [ "$family" = 6 ] || return 1
     while IFS='|' read -r username uid origin shell_path; do
         [ -n "$username" ] || continue
@@ -408,7 +431,7 @@ ssh_tunnel_apply_policy() {
     echo "Reloading OpenSSH..."
     if ! systemctl reload ssh.service; then
         echo "ERROR: SSH reload failed; rolling back."
-        ssh_tunnel_rollback "$backup" "$username" "$created" "$original_shell" "$ufw_changed" false || true
+        ssh_tunnel_rollback "$backup" "$username" "$created" "$original_shell" "$ufw_changed" true || true
         rm -rf "$temp"; return 1
     fi
     ssh_changed=true
