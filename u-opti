@@ -1648,7 +1648,7 @@ UOPTI_UPDATER_CURRENT
                 elif [[ "$FILE" != "system.sh" && "$FILE" != "time.sh" &&
                         "$FILE" != "swap.sh" && "$FILE" != "bbr.sh" &&
                         "$FILE" != "storage.sh" && "$FILE" != "ssh.sh" &&
-                        "$FILE" != "ssh-access.sh" && "$FILE" != "ssh-tunnel-users.sh" && "$FILE" != "firewall.sh" &&
+                        "$FILE" != "ssh-access.sh" && "$FILE" != "firewall.sh" &&
                         "$FILE" != "fail2ban.sh" && "$FILE" != "xui-pro.sh" &&
                         "$FILE" != "certificate.sh" && "$FILE" != "backup.sh" &&
                         "$FILE" != "docker.sh" &&
