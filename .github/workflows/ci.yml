@@ -241,6 +241,13 @@ jobs:
             bash -n "$file"
           done < <(find modules -type f -name '*.sh' -print0 | sort -z)
 
+      - name: Test SSH tunnel-only user policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m py_compile tests/test-ssh-tunnel-users.py
+          python3 -B tests/test-ssh-tunnel-users.py -v
+
       - name: Verify top-level CLI version and main-menu exit regression
         shell: bash
         run: |
