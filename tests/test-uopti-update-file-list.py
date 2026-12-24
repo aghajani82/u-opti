@@ -44,6 +44,18 @@ class UpdaterFileListTests(unittest.TestCase):
         cls.source = UPDATER.read_text()
         cls.installer = INSTALLER.read_text()
 
+    def test_ssh_tunnel_user_module_is_in_fresh_install_and_updater(self):
+        module = "ssh-tunnel-users.sh"
+        installed = quoted_names(array_body(self.installer, "MODULES"))
+        updated = quoted_names(array_body(self.source, "UPDATE_FILE_NAMES"))
+        self.assertIn(module, installed)
+        self.assertIn(module, updated)
+        self.assertTrue((ROOT / "modules" / module).is_file())
+        self.assertIn('source "$MODULES_PATH/ssh-tunnel-users.sh"', self.source)
+        ssh_menu = (ROOT / "modules" / "ssh.sh").read_text()
+        self.assertIn("SSH Tunnel User Management", ssh_menu)
+        self.assertIn("ssh_tunnel_users_menu", ssh_menu)
+
     def test_all_updated_modules_participate_in_backup(self):
         updated = quoted_names(array_body(self.source, "UPDATE_FILE_NAMES"))
         self.assertIn('BACKUP_FILES=("${UPDATE_FILE_NAMES[@]}")', self.source)
