@@ -289,7 +289,7 @@ ssh_tunnel_users_context() {
     current_port="$(sshd -T 2>/dev/null | awk '$1 == "port" {print $2; exit}')"
     [[ "$current_port" =~ ^[0-9]+$ ]] || current_port=22
     local_port="$current_port"
-    if [ -n "$SSH_CONNECTION" ]; then
+    if [ -n "${SSH_CONNECTION:-}" ]; then
         read -r peer peer_port local_addr local_port <<< "$SSH_CONNECTION"
         [[ "$local_port" =~ ^[0-9]+$ ]] || local_port="$current_port"
     fi
