@@ -2309,7 +2309,15 @@ ssh_access_authentication_settings() {
                     return 1
                 fi
             else
-                rm -f "$AUTH_CONFIG_FILE"
+                if ! rm -f "$AUTH_CONFIG_FILE"; then
+                    rm -f "$TEMP_MAIN_CONFIG"
+                    rm -rf "$TEMP_CONFIG_DIR"
+                    echo "✗ Failed to remove the U-OPTI authentication drop-in."
+                    echo "Rolling back..."
+                    ssh_auth_restore_state "$BACKUP_PATH" || true
+                    read -rp "Press Enter to return..."
+                    return 1
+                fi
             fi
             rm -rf "$TEMP_CONFIG_DIR"
 
