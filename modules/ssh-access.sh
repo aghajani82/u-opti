@@ -76,6 +76,102 @@ ssh_access_count_keys_in_file() {
     ' "$KEY_FILE"
 }
 
+
+ssh_access_has_valid_public_key() {
+    local KEY_FILE="$1"
+    local TEMP_KEY_FILE
+    local CANDIDATE
+
+    [ -r "$KEY_FILE" ] || return 1
+    command -v ssh-keygen >/dev/null 2>&1 || return 1
+    TEMP_KEY_FILE="$(mktemp)" || return 1
+
+    while IFS= read -r CANDIDATE; do
+        [ -n "$CANDIDATE" ] || continue
+        if ! printf '%s\n' "$CANDIDATE" > "$TEMP_KEY_FILE"; then
+            rm -f "$TEMP_KEY_FILE"
+            return 1
+        fi
+        if ssh-keygen -lf "$TEMP_KEY_FILE" >/dev/null 2>&1; then
+            rm -f "$TEMP_KEY_FILE"
+            return 0
+        fi
+    done < <(
+        awk '
+            /^[[:space:]]*#/ { next }
+            NF < 2 { next }
+            {
+                for (i = 1; i < NF; i++) {
+                    if ($i ~ /^(ssh-|ecdsa-|sk-)/ &&
+                        $(i + 1) ~ /^[A-Za-z0-9+\/=]+$/) {
+                        print $i, $(i + 1)
+                        break
+                    }
+                }
+            }
+        ' "$KEY_FILE"
+    )
+
+    rm -f "$TEMP_KEY_FILE"
+    return 1
+}
+
+ssh_access_remove_managed_auth_block() {
+    local INPUT_FILE="$1"
+    local OUTPUT_FILE="$2"
+
+    awk \
+        -v begin="# BEGIN U-OPTI MANAGED ROOT SSH AUTH" \
+        -v end="# END U-OPTI MANAGED ROOT SSH AUTH" '
+        $0 == begin {
+            if (inside) failed=1
+            inside=1
+            next
+        }
+        $0 == end {
+            if (!inside) failed=1
+            inside=0
+            next
+        }
+        !inside { print }
+        END {
+            if (inside || failed) exit 2
+        }
+    ' "$INPUT_FILE" > "$OUTPUT_FILE"
+}
+
+ssh_access_build_key_only_auth_fragment() {
+    local INPUT_FILE="$1"
+    local OUTPUT_FILE="$2"
+
+    if [ -f "$INPUT_FILE" ]; then
+        if grep -Fqx "# BEGIN U-OPTI MANAGED ROOT SSH AUTH" "$INPUT_FILE"; then
+            if ! ssh_access_remove_managed_auth_block "$INPUT_FILE" "$OUTPUT_FILE"; then
+                echo "ERROR: The existing U-OPTI SSH authentication block is malformed." >&2
+                return 1
+            fi
+        elif [ -s "$INPUT_FILE" ]; then
+            echo "ERROR: Refusing to overwrite an unmanaged SSH configuration file:" >&2
+            echo "       $INPUT_FILE" >&2
+            return 1
+        else
+            : > "$OUTPUT_FILE" || return 1
+        fi
+    else
+        : > "$OUTPUT_FILE" || return 1
+    fi
+
+    cat >> "$OUTPUT_FILE" <<'EOF'
+# BEGIN U-OPTI MANAGED ROOT SSH AUTH
+Match User root
+    PasswordAuthentication no
+    KbdInteractiveAuthentication no
+    PubkeyAuthentication yes
+Match all
+# END U-OPTI MANAGED ROOT SSH AUTH
+EOF
+}
+
 ssh_access_show_check() {
     clear
 
@@ -1622,7 +1718,6 @@ ssh_access_change_user_password() {
 
 ssh_access_authentication_settings() {
     clear
-
     echo "======================================"
     echo "     SSH Authentication Settings"
     echo "======================================"
@@ -1633,41 +1728,23 @@ ssh_access_authentication_settings() {
         return 1
     fi
 
-    local TARGET_USER
-    local HOME_DIR
-    local AUTHORIZED_KEYS_FILE
-    local PASSWORD_AUTH
-    local KBD_INTERACTIVE_AUTH
-    local PUBKEY_AUTH
-    local ROOT_LOGIN
-    local AUTH_METHODS
-    local KEY_COUNT
-    local AUTH_MODE
-    local CHOICE
-    local SSHD_PATH
-    local SSH_BACKUP_DIR
-    local BACKUP_PATH
-    local CONFIG_FILE
-    local TEMP_CONFIG
-    local VERIFY_PASSWORD_AUTH
-    local VERIFY_KBD_AUTH
-    local VERIFY_PUBKEY_AUTH
-    local CONFIRM
-    local MARKER_BEGIN
-    local MARKER_END
-    local SSH_HOST
+    local TARGET_USER HOME_DIR AUTHORIZED_KEYS_FILE PASSWORD_AUTH KBD_INTERACTIVE_AUTH
+    local PUBKEY_AUTH ROOT_LOGIN AUTH_METHODS KEY_COUNT KEY_VALID AUTH_MODE CHOICE
+    local SSHD_PATH SSH_BACKUP_DIR BACKUP_PATH CONFIG_FILE CONFIG_DIR AUTH_CONFIG_FILE
+    local TEMP_CONFIG_DIR TEMP_MAIN_CONFIG TEMP_AUTH_CONFIG VERIFY_PASSWORD_AUTH
+    local VERIFY_KBD_AUTH VERIFY_PUBKEY_AUTH CONFIRM SSH_HOST SSH_ADDR CURRENT_AUTH
 
     TARGET_USER="$(ssh_access_get_target_user)"
     HOME_DIR="$(ssh_access_get_user_home "$TARGET_USER")"
     AUTHORIZED_KEYS_FILE="$HOME_DIR/.ssh/authorized_keys"
     SSH_BACKUP_DIR="$SSH_AUTHORIZED_KEYS_BACKUP_DIR"
     CONFIG_FILE="/etc/ssh/sshd_config"
-    MARKER_BEGIN="# BEGIN U-OPTI MANAGED ROOT SSH AUTH"
-    MARKER_END="# END U-OPTI MANAGED ROOT SSH AUTH"
-    SSH_HOST="localhost"
+    CONFIG_DIR="/etc/ssh/sshd_config.d"
+    AUTH_CONFIG_FILE="$CONFIG_DIR/00-disable-password.conf"
+    SSH_HOST="test"
+    SSH_ADDR="1.2.3.4"
 
     SSHD_PATH="$(command -v sshd 2>/dev/null || true)"
-
     if [ -z "$SSHD_PATH" ]; then
         echo "✗ OpenSSH server was not found."
         echo
@@ -1675,13 +1752,18 @@ ssh_access_authentication_settings() {
         return 1
     fi
 
+    if [ ! -f "$CONFIG_FILE" ]; then
+        echo "✗ OpenSSH server configuration was not found: $CONFIG_FILE"
+        echo
+        read -rp "Press Enter to return..."
+        return 1
+    fi
+
     ssh_root_effective_setting() {
         local SETTING="$1"
-
         ssh_prepare_runtime_dir >/dev/null 2>&1 || return 1
-
         "$SSHD_PATH" -T \
-            -C "user=root,host=$SSH_HOST,addr=127.0.0.1" 2>/dev/null |
+            -C "user=root,host=$SSH_HOST,addr=$SSH_ADDR" 2>/dev/null |
             awk -v key="$SETTING" '
                 $1 == key {
                     $1=""
@@ -1692,132 +1774,109 @@ ssh_access_authentication_settings() {
             '
     }
 
-    ssh_auth_remove_managed_block() {
-        local INPUT_FILE="$1"
-        local OUTPUT_FILE="$2"
-
-        awk -v begin="$MARKER_BEGIN" -v end="$MARKER_END" '
-            $0 == begin {
-                inside=1
-                next
-            }
-
-            $0 == end {
-                inside=0
-                next
-            }
-
-            !inside {
-                print
-            }
-        ' "$INPUT_FILE" > "$OUTPUT_FILE"
-    }
-
-    ssh_auth_build_key_only_config() {
-        local INPUT_FILE="$1"
-        local OUTPUT_FILE="$2"
-
-        if ! ssh_auth_remove_managed_block "$INPUT_FILE" "$OUTPUT_FILE"; then
-            return 1
-        fi
-
-        local INSERTED=0
-        local TEMP_INSERT
-
-        TEMP_INSERT="$(mktemp)" || return 1
-
-        awk \
-            -v begin="$MARKER_BEGIN" \
-            -v end="$MARKER_END" '
-            function print_block() {
-                print begin
-                print "Match User root"
-                print "    PasswordAuthentication no"
-                print "    KbdInteractiveAuthentication no"
-                print "    PubkeyAuthentication yes"
-                print "Match All"
-                print end
-            }
-
-            !inserted &&
-            $0 ~ /^[[:space:]]*PermitRootLogin[[:space:]]+/ {
-                print_block()
-                inserted=1
-            }
-
-            {
-                print
-            }
-
-            END {
-                if (!inserted) {
-                    print ""
-                    print_block()
-                }
-            }
-        ' "$OUTPUT_FILE" > "$TEMP_INSERT"
-
-        mv -f "$TEMP_INSERT" "$OUTPUT_FILE"
-    }
-
     ssh_auth_create_backup() {
-        local BACKUP_TIMESTAMP
-        local BACKUP_TARGET
-
+        local BACKUP_TIMESTAMP BACKUP_TARGET
         BACKUP_TIMESTAMP="$(date '+%Y-%m-%d_%H-%M-%S')"
         BACKUP_TARGET="$SSH_BACKUP_DIR/backup-$BACKUP_TIMESTAMP"
-
-        if ! mkdir -p "$BACKUP_TARGET"; then
+        if ! mkdir -p "$BACKUP_TARGET"; then return 1; fi
+        chmod 700 "$BACKUP_TARGET"
+        if ! cp -a "$CONFIG_FILE" "$BACKUP_TARGET/sshd_config"; then
+            rm -rf "$BACKUP_TARGET"
             return 1
         fi
-
-        chmod 700 "$BACKUP_TARGET"
-
-        if [ -f "$CONFIG_FILE" ]; then
-            if ! cp -a "$CONFIG_FILE" "$BACKUP_TARGET/sshd_config"; then
+        if [ -d "$CONFIG_DIR" ]; then
+            if ! cp -a "$CONFIG_DIR" "$BACKUP_TARGET/sshd_config.d"; then
                 rm -rf "$BACKUP_TARGET"
                 return 1
             fi
         fi
-
-        if [ -d /etc/ssh/sshd_config.d ]; then
-            if ! cp -a /etc/ssh/sshd_config.d "$BACKUP_TARGET/sshd_config.d"; then
-                rm -rf "$BACKUP_TARGET"
-                return 1
-            fi
-        fi
-
         if [ -f "$AUTHORIZED_KEYS_FILE" ]; then
             if ! cp -a "$AUTHORIZED_KEYS_FILE" "$BACKUP_TARGET/authorized_keys"; then
                 rm -rf "$BACKUP_TARGET"
                 return 1
             fi
         fi
-
         printf '%s\n' "$BACKUP_TARGET"
     }
+
+    ssh_auth_restore_state() {
+        local RESTORE_BACKUP="$1"
+        local RESTORE_OK=0
+        local BACKED_AUTH_FILE="$RESTORE_BACKUP/sshd_config.d/00-disable-password.conf"
+        if [ ! -f "$RESTORE_BACKUP/sshd_config" ] ||
+           ! cp -a "$RESTORE_BACKUP/sshd_config" "$CONFIG_FILE"; then
+            RESTORE_OK=1
+        fi
+        if [ -f "$BACKED_AUTH_FILE" ]; then
+            if ! mkdir -p "$CONFIG_DIR" ||
+               ! cp -a "$BACKED_AUTH_FILE" "$AUTH_CONFIG_FILE"; then
+                RESTORE_OK=1
+            fi
+        elif ! rm -f "$AUTH_CONFIG_FILE"; then
+            RESTORE_OK=1
+        fi
+        return "$RESTORE_OK"
+    }
+
+    ssh_auth_rollback_and_reload() {
+        local ROLLBACK_BACKUP="$1"
+        if ! ssh_auth_restore_state "$ROLLBACK_BACKUP"; then
+            echo "⚠ Automatic SSH configuration rollback was incomplete."
+            echo "  Recovery backup: $ROLLBACK_BACKUP"
+            return 1
+        fi
+        if ! "$SSHD_PATH" -t >/dev/null 2>&1; then
+            echo "⚠ Previous configuration was restored, but sshd -t still fails."
+            echo "  Keep this session open. Backup: $ROLLBACK_BACKUP"
+            return 1
+        fi
+        if ! systemctl reload ssh.service >/dev/null 2>&1; then
+            echo "⚠ Previous configuration was restored, but SSH reload failed."
+            echo "  Keep this session open. Backup: $ROLLBACK_BACKUP"
+            return 1
+        fi
+        echo "✓ Previous SSH authentication configuration restored."
+        return 0
+    }
+
+    ssh_auth_build_main_candidate() {
+        local OUTPUT_FILE="$1"
+        if ! ssh_access_remove_managed_auth_block "$CONFIG_FILE" "$OUTPUT_FILE"; then
+            echo "ERROR: The legacy U-OPTI root authentication block is malformed." >&2
+            return 1
+        fi
+        chown --reference="$CONFIG_FILE" "$OUTPUT_FILE" &&
+            chmod --reference="$CONFIG_FILE" "$OUTPUT_FILE"
+    }
+
+    if [ -L "$CONFIG_DIR" ] || [ -L "$AUTH_CONFIG_FILE" ]; then
+        echo "✗ SSH configuration path is a symbolic link; refusing to modify it."
+        echo
+        read -rp "Press Enter to return..."
+        return 1
+    fi
 
     PASSWORD_AUTH="$(ssh_root_effective_setting "passwordauthentication" || true)"
     KBD_INTERACTIVE_AUTH="$(ssh_root_effective_setting "kbdinteractiveauthentication" || true)"
     PUBKEY_AUTH="$(ssh_root_effective_setting "pubkeyauthentication" || true)"
     ROOT_LOGIN="$(ssh_root_effective_setting "permitrootlogin" || true)"
     AUTH_METHODS="$(ssh_root_effective_setting "authenticationmethods" || true)"
+    [ -n "$AUTH_METHODS" ] || AUTH_METHODS="unknown"
 
     KEY_COUNT=0
-
-    if [ "$TARGET_USER" = "root" ] &&
-       [ -f "$AUTHORIZED_KEYS_FILE" ]; then
+    KEY_VALID="no"
+    if [ "$TARGET_USER" = "root" ] && [ -f "$AUTHORIZED_KEYS_FILE" ]; then
         KEY_COUNT="$(ssh_access_count_keys_in_file "$AUTHORIZED_KEYS_FILE")"
+        if ssh_access_has_valid_public_key "$AUTHORIZED_KEYS_FILE"; then
+            KEY_VALID="yes"
+        fi
     fi
 
-    if [ "$PASSWORD_AUTH" = "yes" ] &&
-       [ "$PUBKEY_AUTH" = "yes" ]; then
+    if [ "$PASSWORD_AUTH" = "yes" ] && [ "$PUBKEY_AUTH" = "yes" ]; then
         AUTH_MODE="Password + Public Key"
-    elif [ "$PASSWORD_AUTH" = "no" ] &&
-         [ "$PUBKEY_AUTH" = "yes" ]; then
+    elif [ "$PASSWORD_AUTH" = "no" ] && [ "$PUBKEY_AUTH" = "yes" ]; then
         AUTH_MODE="Public Key Only"
-    elif [ "$PASSWORD_AUTH" = "yes" ] &&
-         [ "$PUBKEY_AUTH" != "yes" ]; then
+    elif [ "$PASSWORD_AUTH" = "yes" ] && [ "$PUBKEY_AUTH" != "yes" ]; then
         AUTH_MODE="Password Only"
     else
         AUTH_MODE="Custom / Restricted"
@@ -1831,11 +1890,11 @@ ssh_access_authentication_settings() {
     echo "Password Authentication   : $PASSWORD_AUTH"
     echo "Keyboard-Interactive      : $KBD_INTERACTIVE_AUTH"
     echo "Installed Public Keys     : $KEY_COUNT"
+    echo "Valid Public Key          : $KEY_VALID"
     echo
-    echo "Authentication Methods    : ${AUTH_METHODS:-unknown}"
+    echo "Authentication Methods    : $AUTH_METHODS"
     echo
     echo "SSH Access Mode           : $AUTH_MODE"
-
     echo
     echo "--------------------------------------"
     echo
@@ -1849,16 +1908,15 @@ ssh_access_authentication_settings() {
     case "$CHOICE" in
         1)
             clear
-
             echo "======================================"
             echo "        Enable Key-Only Login"
             echo "======================================"
             echo
 
             local CHECK_FAILED=0
-            local CURRENT_CONFIG
             local BACKUP_RESULT
             local CURRENT_SESSION
+            local INCLUDE_OK=0
 
             echo "Security Checks"
             echo "--------------------------------------"
@@ -1871,8 +1929,7 @@ ssh_access_authentication_settings() {
                 CHECK_FAILED=1
             fi
 
-            if [ "$ROOT_LOGIN" = "yes" ] ||
-               [ "$ROOT_LOGIN" = "prohibit-password" ]; then
+            if [ "$ROOT_LOGIN" = "yes" ] || [ "$ROOT_LOGIN" = "prohibit-password" ]; then
                 echo "✓ Root SSH Login             : $ROOT_LOGIN"
             else
                 echo "✗ Root SSH Login             : $ROOT_LOGIN"
@@ -1886,10 +1943,10 @@ ssh_access_authentication_settings() {
                 CHECK_FAILED=1
             fi
 
-            if [ "$KEY_COUNT" -gt 0 ]; then
-                echo "✓ Root Public Keys           : $KEY_COUNT found"
+            if [ "$KEY_VALID" = "yes" ]; then
+                echo "✓ Valid Root Public Key      : found"
             else
-                echo "✗ Root Public Keys           : none found"
+                echo "✗ Valid Root Public Key      : not found"
                 CHECK_FAILED=1
             fi
 
@@ -1909,8 +1966,16 @@ ssh_access_authentication_settings() {
                 CHECK_FAILED=1
             fi
 
-            if [ -z "$AUTH_METHODS" ] ||
-               [ "$AUTH_METHODS" = "any" ]; then
+            if grep -Eq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf([[:space:]]|$)' "$CONFIG_FILE"; then
+                INCLUDE_OK=1
+                echo "✓ SSH drop-in include        : enabled"
+            else
+                echo "✗ SSH drop-in include        : missing"
+                echo "  sshd_config must include /etc/ssh/sshd_config.d/*.conf."
+                CHECK_FAILED=1
+            fi
+
+            if [ "$AUTH_METHODS" = "unknown" ] || [ "$AUTH_METHODS" = "any" ]; then
                 echo "✓ Authentication Methods     : compatible"
             elif [[ "$AUTH_METHODS" == *password* ]] ||
                  [[ "$AUTH_METHODS" == *keyboard-interactive* ]]; then
@@ -1928,7 +1993,6 @@ ssh_access_authentication_settings() {
             if [ "$CHECK_FAILED" -ne 0 ]; then
                 echo
                 echo "✗ Key-Only Login cannot be enabled."
-                echo
                 echo "No SSH settings were changed."
                 echo
                 read -rp "Press Enter to return..."
@@ -1940,14 +2004,12 @@ ssh_access_authentication_settings() {
             echo
             echo "This operation will:"
             echo "  - Create a full SSH safety backup"
-            echo "  - Add a U-OPTI managed root authentication policy"
-            echo "  - Disable password authentication for root"
-            echo "  - Disable keyboard-interactive authentication for root"
+            echo "  - Manage /etc/ssh/sshd_config.d/00-disable-password.conf"
+            echo "  - Remove the previous U-OPTI root block from sshd_config, if present"
+            echo "  - Disable password and keyboard-interactive authentication for root"
             echo "  - Keep public key authentication enabled"
-            echo "  - Keep UsePAM unchanged"
-            echo "  - Validate the new configuration before applying it"
-            echo "  - Reload SSH"
-            echo "  - Verify the effective root authentication settings"
+            echo "  - Leave tunnel-user Match blocks untouched"
+            echo "  - Run sshd -t and verify effective settings before reload"
             echo "  - Roll back automatically on failure"
             echo
             echo "Your current SSH session will remain open."
@@ -1955,8 +2017,7 @@ ssh_access_authentication_settings() {
             read -rp "Enable Key-Only Login now? [y/N]: " CONFIRM
 
             case "$CONFIRM" in
-                y|Y|yes|YES)
-                    ;;
+                y|Y|yes|YES) ;;
                 *)
                     echo
                     echo "Operation cancelled."
@@ -1966,117 +2027,94 @@ ssh_access_authentication_settings() {
             esac
 
             BACKUP_RESULT="$(ssh_auth_create_backup)"
-
             if [ -z "$BACKUP_RESULT" ]; then
-                echo
                 echo "✗ Failed to create SSH safety backup."
                 echo "No SSH settings were changed."
-                echo
                 read -rp "Press Enter to return..."
                 return 1
             fi
-
             BACKUP_PATH="$BACKUP_RESULT"
 
             echo
             echo "Creating SSH safety backup..."
-            echo "✓ Safety backup created:"
-            echo "  $BACKUP_PATH"
+            echo "✓ Safety backup created: $BACKUP_PATH"
 
-            TEMP_CONFIG="$(mktemp)" || {
-                echo
-                echo "✗ Failed to create temporary SSH configuration."
+            if ! mkdir -p "$CONFIG_DIR"; then
+                echo "✗ Failed to prepare sshd_config.d."
+                read -rp "Press Enter to return..."
+                return 1
+            fi
+
+            TEMP_CONFIG_DIR="$(mktemp -d "$CONFIG_DIR/.uopti-auth.XXXXXX")" || {
+                echo "✗ Failed to create temporary SSH configuration directory."
                 read -rp "Press Enter to return..."
                 return 1
             }
+            TEMP_MAIN_CONFIG="$(mktemp /etc/ssh/.sshd_config.uopti.XXXXXX)" || {
+                rm -rf "$TEMP_CONFIG_DIR"
+                echo "✗ Failed to create temporary main SSH configuration."
+                read -rp "Press Enter to return..."
+                return 1
+            }
+            TEMP_AUTH_CONFIG="$TEMP_CONFIG_DIR/00-disable-password.conf"
 
-            if ! ssh_auth_build_key_only_config "$CONFIG_FILE" "$TEMP_CONFIG"; then
-                rm -f "$TEMP_CONFIG"
-                echo
-                echo "✗ Failed to build new SSH configuration."
+            if ! ssh_auth_build_main_candidate "$TEMP_MAIN_CONFIG" ||
+               ! ssh_access_build_key_only_auth_fragment "$AUTH_CONFIG_FILE" "$TEMP_AUTH_CONFIG" ||
+               ! chown root:root "$TEMP_AUTH_CONFIG" ||
+               ! chmod 600 "$TEMP_AUTH_CONFIG"; then
+                rm -f "$TEMP_MAIN_CONFIG"
+                rm -rf "$TEMP_CONFIG_DIR"
+                echo "✗ Failed to build the SSH authentication configuration."
                 echo "No SSH settings were changed."
                 read -rp "Press Enter to return..."
                 return 1
             fi
 
-            if ! chown --reference="$CONFIG_FILE" "$TEMP_CONFIG" ||
-               ! chmod --reference="$CONFIG_FILE" "$TEMP_CONFIG"; then
-                rm -f "$TEMP_CONFIG"
-                echo
-                echo "✗ Failed to preserve SSH configuration permissions."
+            if ! mv -f "$TEMP_MAIN_CONFIG" "$CONFIG_FILE" ||
+               ! mv -f "$TEMP_AUTH_CONFIG" "$AUTH_CONFIG_FILE"; then
+                rm -f "$TEMP_MAIN_CONFIG"
+                rm -rf "$TEMP_CONFIG_DIR"
+                echo "✗ Failed to install the SSH authentication configuration."
+                echo "Rolling back..."
+                ssh_auth_restore_state "$BACKUP_PATH" || true
                 read -rp "Press Enter to return..."
                 return 1
             fi
+            rm -rf "$TEMP_CONFIG_DIR"
 
             echo
-            echo "Validating new SSH configuration..."
-
-            if ! "$SSHD_PATH" -t -f "$TEMP_CONFIG" >/dev/null 2>&1; then
-                rm -f "$TEMP_CONFIG"
-                echo
-                echo "✗ New SSH configuration is invalid."
-                echo "No SSH settings were changed."
+            echo "Validating the updated SSH configuration..."
+            if ! "$SSHD_PATH" -t >/dev/null 2>&1; then
+                echo "✗ sshd -t failed after applying the configuration."
+                echo "Rolling back automatically..."
+                ssh_auth_restore_state "$BACKUP_PATH" || true
                 read -rp "Press Enter to return..."
                 return 1
             fi
 
-            VERIFY_PASSWORD_AUTH="$(
-                "$SSHD_PATH" -T -f "$TEMP_CONFIG" \
-                    -C "user=root,host=$SSH_HOST,addr=127.0.0.1" 2>/dev/null |
-                    awk '$1 == "passwordauthentication" {print $2; exit}'
-            )"
-
-            VERIFY_KBD_AUTH="$(
-                "$SSHD_PATH" -T -f "$TEMP_CONFIG" \
-                    -C "user=root,host=$SSH_HOST,addr=127.0.0.1" 2>/dev/null |
-                    awk '$1 == "kbdinteractiveauthentication" {print $2; exit}'
-            )"
-
-            VERIFY_PUBKEY_AUTH="$(
-                "$SSHD_PATH" -T -f "$TEMP_CONFIG" \
-                    -C "user=root,host=$SSH_HOST,addr=127.0.0.1" 2>/dev/null |
-                    awk '$1 == "pubkeyauthentication" {print $2; exit}'
-            )"
-
+            VERIFY_PASSWORD_AUTH="$(ssh_root_effective_setting "passwordauthentication" || true)"
+            VERIFY_KBD_AUTH="$(ssh_root_effective_setting "kbdinteractiveauthentication" || true)"
+            VERIFY_PUBKEY_AUTH="$(ssh_root_effective_setting "pubkeyauthentication" || true)"
             if [ "$VERIFY_PASSWORD_AUTH" != "no" ] ||
                [ "$VERIFY_KBD_AUTH" != "no" ] ||
                [ "$VERIFY_PUBKEY_AUTH" != "yes" ]; then
-                rm -f "$TEMP_CONFIG"
                 echo
-                echo "✗ Pre-apply authentication verification failed."
-                echo
-                echo "Expected:"
-                echo "  passwordauthentication no"
-                echo "  kbdinteractiveauthentication no"
-                echo "  pubkeyauthentication yes"
-                echo
-                echo "No SSH settings were changed."
+                echo "✗ Effective authentication verification failed before reload."
+                echo "Expected: password=no, keyboard-interactive=no, public-key=yes"
+                echo "Received: password=$VERIFY_PASSWORD_AUTH, keyboard-interactive=$VERIFY_KBD_AUTH, public-key=$VERIFY_PUBKEY_AUTH"
+                echo "Rolling back automatically..."
+                ssh_auth_restore_state "$BACKUP_PATH" || true
                 read -rp "Press Enter to return..."
                 return 1
             fi
 
-            if ! mv -f "$TEMP_CONFIG" "$CONFIG_FILE"; then
-                rm -f "$TEMP_CONFIG"
-                echo
-                echo "✗ Failed to apply SSH configuration."
-                echo "No SSH reload was performed."
-                read -rp "Press Enter to return..."
-                return 1
-            fi
-
-            echo "✓ New SSH configuration applied."
-
+            echo "✓ sshd -t and effective authentication checks passed."
             echo
             echo "Reloading SSH service..."
-
-            if ! systemctl reload "$SSH_SERVICE_UNIT" >/dev/null 2>&1; then
+            if ! systemctl reload ssh.service >/dev/null 2>&1; then
                 echo "✗ SSH service reload failed."
                 echo "Rolling back automatically..."
-
-                cp -a "$BACKUP_PATH/sshd_config" "$CONFIG_FILE"
-                systemctl reload "$SSH_SERVICE_UNIT" >/dev/null 2>&1 || true
-
-                echo "✓ Previous SSH configuration restored."
+                ssh_auth_rollback_and_reload "$BACKUP_PATH" || true
                 read -rp "Press Enter to return..."
                 return 1
             fi
@@ -2088,21 +2126,18 @@ ssh_access_authentication_settings() {
             echo
             echo "Verifying effective root SSH settings..."
             echo
-
             if [ "$VERIFY_PASSWORD_AUTH" = "no" ]; then
                 echo "✓ Root Password Authentication : disabled"
             else
                 echo "✗ Root Password Authentication : $VERIFY_PASSWORD_AUTH"
                 CHECK_FAILED=1
             fi
-
             if [ "$VERIFY_KBD_AUTH" = "no" ]; then
                 echo "✓ Root Keyboard-Interactive    : disabled"
             else
                 echo "✗ Root Keyboard-Interactive    : $VERIFY_KBD_AUTH"
                 CHECK_FAILED=1
             fi
-
             if [ "$VERIFY_PUBKEY_AUTH" = "yes" ]; then
                 echo "✓ Root Public Key              : enabled"
             else
@@ -2114,14 +2149,7 @@ ssh_access_authentication_settings() {
                 echo
                 echo "✗ Effective SSH authentication verification failed."
                 echo "Rolling back automatically..."
-
-                if [ -f "$BACKUP_PATH/sshd_config" ]; then
-                    cp -a "$BACKUP_PATH/sshd_config" "$CONFIG_FILE"
-                fi
-
-                systemctl reload "$SSH_SERVICE_UNIT" >/dev/null 2>&1 || true
-
-                echo "✓ Rollback completed."
+                ssh_auth_rollback_and_reload "$BACKUP_PATH" || true
                 read -rp "Press Enter to return..."
                 return 1
             fi
@@ -2131,56 +2159,34 @@ ssh_access_authentication_settings() {
             echo "       Key-Only Mode Enabled"
             echo "======================================"
             echo
-            echo "Backup:"
-            echo "  $BACKUP_PATH"
+            echo "Managed configuration: $AUTH_CONFIG_FILE"
+            echo "Backup: $BACKUP_PATH"
             echo
             echo "Your current SSH session is still active."
-            echo
-            echo "NOW TEST A SECOND SSH SESSION"
-            echo "using your private key (kolbe)."
-            echo
+            echo "NOW TEST A SECOND SSH SESSION using your private key."
             echo "Do NOT close this current session."
             echo
-            echo "Test the second connection and return here."
-            echo
-
             read -rp "Did key-based SSH login succeed? [y/N]: " CONFIRM
 
             case "$CONFIRM" in
                 y|Y|yes|YES)
                     echo
                     echo "✓ Key-based SSH login confirmed."
-                    echo
                     echo "Root is now configured for key-only SSH access."
                     ;;
-
                 *)
                     echo
                     echo "Key-based SSH login was not confirmed."
                     echo "Rolling back SSH authentication settings..."
-
-                    if [ -f "$BACKUP_PATH/sshd_config" ]; then
-                        cp -a "$BACKUP_PATH/sshd_config" "$CONFIG_FILE"
-                    fi
-
-                    if systemctl reload "$SSH_SERVICE_UNIT" >/dev/null 2>&1; then
-                        echo "✓ Rollback completed."
-                    else
-                        echo "⚠ Configuration rollback completed on disk, but SSH reload failed."
-                        echo "Keep this session open."
-                    fi
-
-                    echo
+                    ssh_auth_rollback_and_reload "$BACKUP_PATH" || true
                     echo "Previous SSH authentication settings have been restored."
                     ;;
             esac
-
             read -rp "Press Enter to return..."
             ;;
 
         2)
             clear
-
             echo "======================================"
             echo "        Enable Password Login"
             echo "======================================"
@@ -2194,27 +2200,31 @@ ssh_access_authentication_settings() {
                 return 1
             fi
 
-            CURRENT_AUTH="$(grep -nF "$MARKER_BEGIN" "$CONFIG_FILE" 2>/dev/null || true)"
+            CURRENT_AUTH=""
+            if grep -Fqx "# BEGIN U-OPTI MANAGED ROOT SSH AUTH" "$AUTH_CONFIG_FILE" 2>/dev/null ||
+               grep -Fqx "# BEGIN U-OPTI MANAGED ROOT SSH AUTH" "$CONFIG_FILE" 2>/dev/null; then
+                CURRENT_AUTH="managed"
+            fi
 
             if [ -z "$CURRENT_AUTH" ]; then
-                echo "Password authentication is not disabled by U-OPTI."
+                echo "No U-OPTI root Key-Only policy is active."
                 echo "No changes were made."
                 echo
                 read -rp "Press Enter to return..."
                 return 0
             fi
 
-            echo "This will remove the U-OPTI root key-only policy."
-            echo "The previous global SSH authentication settings will remain unchanged."
+            echo "This will remove the U-OPTI root Key-Only policy from:"
+            echo "  - $AUTH_CONFIG_FILE"
+            echo "  - The legacy sshd_config block, if present"
             echo
+            echo "Other global SSH settings and tunnel-user Match blocks will remain unchanged."
             echo "Your current SSH session will remain open."
             echo
-
-            read -rp "Restore Password Login? [y/N]: " CONFIRM
+            read -rp "Restore Password Login policy? [y/N]: " CONFIRM
 
             case "$CONFIRM" in
-                y|Y|yes|YES)
-                    ;;
+                y|Y|yes|YES) ;;
                 *)
                     echo
                     echo "Operation cancelled."
@@ -2223,67 +2233,126 @@ ssh_access_authentication_settings() {
                     ;;
             esac
 
-            TEMP_CONFIG="$(mktemp)" || {
-                echo
-                echo "✗ Failed to create temporary SSH configuration."
+            BACKUP_RESULT="$(ssh_auth_create_backup)"
+            if [ -z "$BACKUP_RESULT" ]; then
+                echo "✗ Failed to create SSH safety backup."
+                echo "No SSH settings were changed."
+                read -rp "Press Enter to return..."
+                return 1
+            fi
+            BACKUP_PATH="$BACKUP_RESULT"
+
+            if ! mkdir -p "$CONFIG_DIR"; then
+                echo "✗ Failed to prepare sshd_config.d."
+                read -rp "Press Enter to return..."
+                return 1
+            fi
+            TEMP_CONFIG_DIR="$(mktemp -d "$CONFIG_DIR/.uopti-auth.XXXXXX")" || {
+                echo "✗ Failed to create temporary SSH configuration directory."
                 read -rp "Press Enter to return..."
                 return 1
             }
+            TEMP_MAIN_CONFIG="$(mktemp /etc/ssh/.sshd_config.uopti.XXXXXX)" || {
+                rm -rf "$TEMP_CONFIG_DIR"
+                echo "✗ Failed to create temporary main SSH configuration."
+                read -rp "Press Enter to return..."
+                return 1
+            }
+            TEMP_AUTH_CONFIG="$TEMP_CONFIG_DIR/00-disable-password.conf"
 
-            if ! ssh_auth_remove_managed_block "$CONFIG_FILE" "$TEMP_CONFIG"; then
-                rm -f "$TEMP_CONFIG"
-                echo
-                echo "✗ Failed to prepare SSH configuration."
+            if ! ssh_auth_build_main_candidate "$TEMP_MAIN_CONFIG"; then
+                rm -f "$TEMP_MAIN_CONFIG"
+                rm -rf "$TEMP_CONFIG_DIR"
+                echo "✗ Failed to prepare the main SSH configuration."
                 read -rp "Press Enter to return..."
                 return 1
             fi
 
-            if ! chown --reference="$CONFIG_FILE" "$TEMP_CONFIG" ||
-               ! chmod --reference="$CONFIG_FILE" "$TEMP_CONFIG"; then
-                rm -f "$TEMP_CONFIG"
-                echo
-                echo "✗ Failed to preserve SSH configuration permissions."
+            if [ -f "$AUTH_CONFIG_FILE" ]; then
+                if grep -Fqx "# BEGIN U-OPTI MANAGED ROOT SSH AUTH" "$AUTH_CONFIG_FILE"; then
+                    if ! ssh_access_remove_managed_auth_block "$AUTH_CONFIG_FILE" "$TEMP_AUTH_CONFIG"; then
+                        rm -f "$TEMP_MAIN_CONFIG"
+                        rm -rf "$TEMP_CONFIG_DIR"
+                        echo "✗ The managed authentication file is malformed."
+                        read -rp "Press Enter to return..."
+                        return 1
+                    fi
+                else
+                    cp -a "$AUTH_CONFIG_FILE" "$TEMP_AUTH_CONFIG" || {
+                        rm -f "$TEMP_MAIN_CONFIG"
+                        rm -rf "$TEMP_CONFIG_DIR"
+                        echo "✗ Failed to preserve the existing SSH drop-in file."
+                        read -rp "Press Enter to return..."
+                        return 1
+                    }
+                fi
+            else
+                : > "$TEMP_AUTH_CONFIG"
+            fi
+
+            if ! mv -f "$TEMP_MAIN_CONFIG" "$CONFIG_FILE"; then
+                rm -f "$TEMP_MAIN_CONFIG"
+                rm -rf "$TEMP_CONFIG_DIR"
+                echo "✗ Failed to update sshd_config."
                 read -rp "Press Enter to return..."
                 return 1
             fi
 
-            if ! "$SSHD_PATH" -t -f "$TEMP_CONFIG" >/dev/null 2>&1; then
-                rm -f "$TEMP_CONFIG"
-                echo
-                echo "✗ Resulting SSH configuration is invalid."
-                echo "No changes were made."
+            if [ -s "$TEMP_AUTH_CONFIG" ] &&
+               grep -q '[^[:space:]]' "$TEMP_AUTH_CONFIG"; then
+                if ! mv -f "$TEMP_AUTH_CONFIG" "$AUTH_CONFIG_FILE"; then
+                    rm -rf "$TEMP_CONFIG_DIR"
+                    echo "✗ Failed to update the SSH authentication drop-in."
+                    echo "Rolling back..."
+                    ssh_auth_restore_state "$BACKUP_PATH" || true
+                    read -rp "Press Enter to return..."
+                    return 1
+                fi
+            else
+                rm -f "$AUTH_CONFIG_FILE"
+            fi
+            rm -rf "$TEMP_CONFIG_DIR"
+
+            echo
+            echo "Validating the restored SSH configuration..."
+            if ! "$SSHD_PATH" -t >/dev/null 2>&1; then
+                echo "✗ sshd -t failed after removing the U-OPTI policy."
+                echo "Rolling back automatically..."
+                ssh_auth_restore_state "$BACKUP_PATH" || true
                 read -rp "Press Enter to return..."
                 return 1
             fi
 
-            if ! mv -f "$TEMP_CONFIG" "$CONFIG_FILE"; then
-                rm -f "$TEMP_CONFIG"
-                echo
-                echo "✗ Failed to apply SSH configuration."
-                read -rp "Press Enter to return..."
-                return 1
-            fi
-
-            echo "✓ U-OPTI root authentication policy removed."
-
-            if ! systemctl reload "$SSH_SERVICE_UNIT" >/dev/null 2>&1; then
-                echo
+            if ! systemctl reload ssh.service >/dev/null 2>&1; then
                 echo "✗ SSH service reload failed."
-                echo "Keep this session open and inspect the SSH configuration."
+                echo "Rolling back automatically..."
+                ssh_auth_rollback_and_reload "$BACKUP_PATH" || true
                 read -rp "Press Enter to return..."
                 return 1
             fi
 
             PASSWORD_AUTH="$(ssh_root_effective_setting "passwordauthentication" || true)"
+            KBD_INTERACTIVE_AUTH="$(ssh_root_effective_setting "kbdinteractiveauthentication" || true)"
             PUBKEY_AUTH="$(ssh_root_effective_setting "pubkeyauthentication" || true)"
 
             echo
             echo "======================================"
-            echo "        Password Login Restored"
+            echo "     U-OPTI Key-Only Policy Removed"
             echo "======================================"
             echo
-            echo "Root Password Authentication : $PASSWORD_AUTH"
-            echo "Root Public Key              : $PUBKEY_AUTH"
+            echo "Effective root authentication after policy removal:"
+            echo "  Password Authentication   : $PASSWORD_AUTH"
+            echo "  Keyboard-Interactive      : $KBD_INTERACTIVE_AUTH"
+            echo "  Public Key Authentication : $PUBKEY_AUTH"
+            echo
+            if [ "$PASSWORD_AUTH" = "yes" ]; then
+                echo "✓ Password authentication is enabled by the remaining SSH configuration."
+            else
+                echo "⚠ The U-OPTI Key-Only policy is removed, but another SSH setting still disables password authentication."
+                echo "  No unrelated SSH configuration was overridden."
+            fi
+            echo
+            echo "Backup: $BACKUP_PATH"
             echo
             read -rp "Press Enter to return..."
             ;;
@@ -2291,7 +2360,6 @@ ssh_access_authentication_settings() {
         0)
             return 0
             ;;
-
         *)
             echo
             echo "Invalid selection."
@@ -2299,7 +2367,6 @@ ssh_access_authentication_settings() {
             ;;
     esac
 }
-
 
 show_ssh_access_menu() {
     while true; do
